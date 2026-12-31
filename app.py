@@ -293,6 +293,38 @@ def generate(prompt, **kw):
 async def health():
     return {"model": pipe is not None, "archive": pinecone_index is not None}
 
+# --- KILDEVISNING ---
+# Kildetekstene er opphavsrettslig vernet. Bare korte sitater forlater serveren.
+QUOTE_WORDS = 40
+CONTEXT_WORDS = 15
+
+def short_quote(text: str, max_words: int = QUOTE_WORDS) -> str:
+    """Høyst to setninger og max_words ord."""
+    text = re.sub(r"^\s*\[Fra [^\]]*\]:?\s*", "", text or "").strip()
+    words = " ".join(re.split(r"(?<=[.!?])\s+", text)[:2]).split()
+    return " ".join(words[:max_words]) + (" …" if len(words) > max_words else "")
+
+def middle_words(text: str, n: int = CONTEXT_WORDS) -> str:
+    words = (text or "").split()
+    start = max(0, (len(words) - n) // 2)
+    return " ".join(words[start:start + n])
+
+def limit_sources(node):
+    """Korter ned all kildetekst i analysen."""
+    if isinstance(node, list):
+        return [limit_sources(x) for x in node]
+    if not isinstance(node, dict):
+        return node
+    out = {}
+    for k, v in node.items():
+        if k == "context" and isinstance(v, str):
+            out[k] = middle_words(v)
+        elif k in ("text", "matching_segment", "excerpt", "full_text") and isinstance(v, str):
+            out[k] = middle_words(v)
+        else:
+            out[k] = limit_sources(v)
+    return out
+
 # --- HJELPEFUNKSJONER ---
 def normalize_orthography(txt: str) -> str:
     """Normaliserer OCR-tekst og fjerner bindestreker"""
@@ -1180,6 +1212,8 @@ async def research_mode_endpoint(req: Request):
     FORSKERMODUS: Fullstendig kildetekst + detaljert attributionsanalyse.
     Returnerer ALT - ingen blur, ingen trunkering.
     """
+    if not RESEARCH_EXPORT:
+        return JSONResponse({"error": "Forskertilstand er lukket"}, 403)
     data = await req.json()
     user_prompt = data.get("message", "")
     history = data.get("history", [])
@@ -1701,6 +1735,12 @@ Kay Fisker:"""
     else:
         state = "SYNTESE"
     
+    # Analysen er ferdig: kort ned kildetekstene før noe sendes ut
+    genealogy = limit_sources(genealogy)
+    response_composition = limit_sources(response_composition)
+    for st in strata:
+        st["text"] = st["excerpt"] = short_quote(st["excerpt"])
+
     return {
         "text": generated_text,
         "strata": strata,
