@@ -89,9 +89,22 @@
                 setVoiceAmplitude(0);
             };
 
+            const [voiceError, setVoiceError] = useState('');
             const playVoice = async (text) => {
                 if (isVoicePlaying) { stopVoice(); return; }
                 setIsVoiceLoading(true);
+                setVoiceError('');
+                // iPhone: lyden må låses opp i selve trykket, før noe hentes.
+                try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+                if (!audioContextRef.current) {
+                    audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                const ctx = audioContextRef.current;
+                const unlock = ctx.createBufferSource();
+                unlock.buffer = ctx.createBuffer(1, 1, 22050);
+                unlock.connect(ctx.destination);
+                unlock.start(0);
+                const resumed = ctx.state === 'running' ? Promise.resolve() : ctx.resume();
                 try {
                     const resp = await fetch('/tts-elevenlabs', {
                         method: 'POST',
@@ -101,16 +114,13 @@
                     if (!resp.ok) {
                         const err = await resp.json();
                         addLog(`Stemme-fejl: ${err.error || resp.status}`);
+                        setVoiceError('Stemmen kunne ikke hentes. Prøv igen.');
                         return;
                     }
                     const blob = await resp.blob();
                     const arrayBuffer = await blob.arrayBuffer();
 
-                    if (!audioContextRef.current) {
-                        audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
-                    }
-                    const ctx = audioContextRef.current;
-                    if (ctx.state === 'suspended') await ctx.resume();
+                    await resumed;
 
                     const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
                     const source = ctx.createBufferSource();
@@ -139,6 +149,7 @@
                     source.start(0);
                 } catch (e) {
                     addLog(`Stemme-fejl: ${e.message}`);
+                    setVoiceError('Stemmen kunne ikke afspilles. Prøv igen.');
                     stopVoice();
                 } finally {
                     setIsVoiceLoading(false);
@@ -1906,7 +1917,7 @@
                                 <div className="mt-4 pt-4 border-t border-stone-300/40">
                                     <p className="serif text-[14px] leading-relaxed text-stone-700 mb-3">Kan en sprogmodel hjælpe os med at læse Kay Fiskers samtid på andre måder? Svarene er syntetiske, og de viser også, hvad arkivet lægger vægt på.</p>
                                     <div className="flex flex-col items-start gap-1">
-                                        {['Hvorfor var det muligt at tænke boligen som samfundsopgave i din tid?', 'Hvem byggede I ikke for?', 'Hvad kunne din samtid ikke få øje på?'].map(q => (
+                                        {['Hvorfor var det muligt at tænke boligen som samfundsopgave i din tid?', 'Hvilke mennesker havde ikke råd til en god bolig i din tid?', 'Hvad kunne din samtid ikke få øje på?'].map(q => (
                                             <button key={q} onClick={() => { setDocumentText(q); executeGenealogicalRAG(q); }}
                                                 className="serif italic text-left text-[14px] leading-snug text-stone-800 underline decoration-stone-300 underline-offset-4 hover:decoration-stone-700 py-1.5">{q}</button>
                                         ))}
@@ -1938,6 +1949,7 @@
                                             </p>
                                         );
                                     })()}
+                                    {voiceError && <p role="alert" className="mt-3 text-center mono text-[11px] text-red-800">{voiceError}</p>}
                                     <div className="mt-6 flex justify-between items-center text-[9px] mono text-stone-500">
                                         <div className="flex items-center gap-3">
                                             <span>v.10.16</span>
