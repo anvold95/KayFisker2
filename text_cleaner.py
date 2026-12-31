@@ -4,14 +4,14 @@ os.environ["NUMBA_DISABLE_JIT"] = "1"
 
 
 import re, unicodedata
-from transformers.pipelines import pipeline as hf_pipeline  # <--- endret her
 
 
 # sett True for ekstra “smart” LM-reparasjon (litt tregere, men bedre)
-USE_LM_REPAIR = True
+USE_LM_REPAIR = False  # gjettet på ord og kunne endre kildeteksten
 _fill = None
 if USE_LM_REPAIR:
     try:
+        from transformers import pipeline as hf_pipeline
         _fill = hf_pipeline("fill-mask", model="bert-base-multilingual-cased")
     except Exception:
         _fill = None  # fortsett uten LM hvis modellen ikke kan lastes
@@ -75,21 +75,7 @@ def _join_space_broken_morphemes(s: str) -> str:
     # eksempel: bygn ingskunst → bygningskunst
     s = re.sub(rf"\b(({stem_alt}))\s+({suffix_alt})\b", r"\1\3", s, flags=re.IGNORECASE)
 
-    # 2) join enkel konsonant/vokal-splitt: “kun st” → “kunst”
-    s = re.sub(r"\b(\w{3,})\s+(\w{2,})\b", lambda m: _heuristic_join(m.group(1), m.group(2)), s)
     return s
-
-def _heuristic_join(left: str, right: str) -> str:
-    # forsøk kun når det ligner en morfem-splitt
-    if len(left) < 3 or len(right) < 2:
-        return f"{left} {right}"
-    # typisk OCR-mønster: venstre ender på konsonant, høyre starter med “ning/kun/skab/…”
-    if any(right.lower().startswith(suf[:3]) for suf in _SUFFIXES):
-        return left + right
-    # domeneord-stammer
-    if any(left.lower().startswith(st) for st in _STEMS) and len(right) <= 8:
-        return left + right
-    return f"{left} {right}"
 
 def _lm_repair(s: str) -> str:
     if _fill is None:

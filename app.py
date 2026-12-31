@@ -20,9 +20,10 @@ import soundfile as sf
 from datetime import datetime
 from collections import defaultdict, Counter
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
+from fastapi.responses import JSONResponse, FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.concurrency import run_in_threadpool
+import httpx
 from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
 from peft import PeftModel
 from sentence_transformers import SentenceTransformer, CrossEncoder, util
@@ -31,6 +32,7 @@ from huggingface_hub import hf_hub_download, login, whoami
 from scipy.spatial.distance import cosine
 from sklearn.cluster import DBSCAN
 import hashlib
+import threading
 
 # v10.13: Gemini for faktaekstraksjon
 try:
@@ -64,12 +66,16 @@ gemini_model = None
 if GEMINI_AVAILABLE and GOOGLE_API_KEY:
     try:
         genai.configure(api_key=GOOGLE_API_KEY)
-        gemini_model = genai.GenerativeModel('gemini-2.0-flash')
-        print("✅ Gemini 2.0 Flash konfigurert for faktaekstraksjon")
+        gemini_model = genai.GenerativeModel(os.environ.get('GEMINI_MODEL', 'gemini-flash-latest'))
+        print("✅ Gemini konfigurert for faktaekstraksjon")
     except Exception as e:
         print(f"⚠️ Gemini konfiguration fejlede: {e}")
 else:
     print("⚠️ Gemini ikke tilgjengelig - kjører kun med Mistral+LoRA")
+
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY")
+ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "Hp07ONf6C5qlCKOeB4oo")  # Default: Constantin Birkedal (dansk)
+ELEVENLABS_MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_multilingual_v2")
 
 PINECONE_API_KEY = os.environ.get("PINECONE_API_KEY")
 INDEX_NAME = os.environ.get("INDEX_NAME", "kay-fisker-arkiv")
@@ -121,6 +127,9 @@ source_frequency_db = defaultdict(lambda: {
 
 query_history = []  # Lagrer alle queries med resultater
 
+# Besøkendes spørsmål lagres og vises bare når dette er slått på (RESEARCH_EXPORT=1).
+RESEARCH_EXPORT = os.environ.get("RESEARCH_EXPORT") == "1"
+
 def generate_source_id(metadata: dict) -> str:
     """Genererer konsistent ID for en kilde basert på metadata"""
     key = f"{metadata.get('title', '')}_{metadata.get('year', '')}_{metadata.get('author', '')}"
@@ -131,6 +140,8 @@ def track_source_usage(sources: list, query: str, response: str):
     Tracker kildebruk over tid.
     Kalles etter hver vellykket RAG-operasjon.
     """
+    if not RESEARCH_EXPORT:
+        return
     timestamp = datetime.now().isoformat()
     
     query_record = {
@@ -256,14 +267,6 @@ def load_model_logic():
         device_map="auto",
     )
 
-    print("🎙️ Indlæser TTS …")
-    try:
-        from transformers import pipeline as hf_pipeline_tool
-        tts = hf_pipeline_tool("text-to-speech", model="espnet/kan-bayashi_ljspeech_vits")
-        print("✅ TTS klar.")
-    except Exception as e:
-        print(f"⚠️ TTS fejlede: {e}")
-
     print("🧠 Kobler til Pinecone …")
     if PINECONE_API_KEY:
         try:
@@ -278,6 +281,17 @@ def load_model_logic():
 @app.on_event("startup")
 async def startup_event():
     load_model_logic()
+
+_gen_lock = threading.Lock()
+
+def generate(prompt, **kw):
+    """Én generering om gangen, så GPU-minnet ikke går tomt."""
+    with _gen_lock:
+        return pipe(prompt, **kw)
+
+@app.get("/health")
+async def health():
+    return {"model": pipe is not None, "archive": pinecone_index is not None}
 
 # --- HJELPEFUNKSJONER ---
 def normalize_orthography(txt: str) -> str:
@@ -1071,7 +1085,10 @@ def pinecone_search_logic(user_prompt: str, total_results: int = 8, research_mod
             for idx, (match, score) in enumerate(zip(cleaned_pool[ns], scores)):
                 match_id = match.get("id", f"{ns}_{idx}")
                 rerank_scores[match_id] = float(score)
-                match["rerank_score"] = float(score)
+                # Pinecone match-objekter er immutable — gem i metadata (mutbar dict)
+                if match.get("metadata") is None:
+                    continue
+                match["metadata"]["rerank_score"] = float(score)
             
             cleaned_pool[ns] = [x for _, x in sorted(zip(scores, cleaned_pool[ns]), key=lambda z: z[0], reverse=True)]
     
@@ -1090,7 +1107,7 @@ def pinecone_search_logic(user_prompt: str, total_results: int = 8, research_mod
                 "reason": "PRIMARY-first prioritering",
                 "source": match.get("metadata", {}).get("title", "unknown"),
                 "pinecone_score": match.get("score"),
-                "rerank_score": match.get("rerank_score")
+                "rerank_score": match.get("metadata", {}).get("rerank_score")
             })
     
     # Så 1 SECONDARY (kontekst)
@@ -1102,7 +1119,7 @@ def pinecone_search_logic(user_prompt: str, total_results: int = 8, research_mod
             "reason": "SECONDARY for kontekst",
             "source": match.get("metadata", {}).get("title", "unknown"),
             "pinecone_score": match.get("score"),
-            "rerank_score": match.get("rerank_score")
+            "rerank_score": match.get("metadata", {}).get("rerank_score")
         })
     
     # Så 1 QUOTES (hvis tilgjengelig)
@@ -1114,7 +1131,7 @@ def pinecone_search_logic(user_prompt: str, total_results: int = 8, research_mod
             "reason": "QUOTES for autentisitet",
             "source": match.get("metadata", {}).get("title", "unknown"),
             "pinecone_score": match.get("score"),
-            "rerank_score": match.get("rerank_score")
+            "rerank_score": match.get("metadata", {}).get("rerank_score")
         })
     
     # Fylle opp resten: PRIMARY først
@@ -1137,7 +1154,7 @@ def pinecone_search_logic(user_prompt: str, total_results: int = 8, research_mod
                 "reason": "Fill-up (rerank-sortert)",
                 "source": candidate.get("metadata", {}).get("title", "unknown"),
                 "pinecone_score": candidate.get("score"),
-                "rerank_score": candidate.get("rerank_score")
+                "rerank_score": candidate.get("metadata", {}).get("rerank_score")
             })
     
     print(f"   ✅ Returnerer {len(final_selection)} kilder (PRIMARY-first)")
@@ -1256,7 +1273,8 @@ Spørgsmål: {user_prompt}
 
 Kay Fisker:"""
     
-    result = pipe(
+    result = await run_in_threadpool(
+        generate,
         lora_prompt,
         max_new_tokens=400,
         temperature=0.40,
@@ -1294,7 +1312,7 @@ Kay Fisker:"""
                 "page": m["metadata"].get("page"),
                 "namespace": m["metadata"].get("__ns"),
                 "pinecone_score": m.get("score", 0.0),
-                "rerank_score": m.get("rerank_score", 0.0)
+                "rerank_score": m.get("metadata", {}).get("rerank_score", 0.0)
             },
             "segment_analysis": segment_analysis,
             "ref": f"{m['metadata'].get('author', 'Kay Fisker')} ({m['metadata'].get('year', 'Arkiv')})",
@@ -1349,6 +1367,8 @@ async def get_source_analytics():
     Returnerer aggregert statistikk over kildebruk.
     For å identifisere hvilke kilder som dominerer/mangler.
     """
+    if not RESEARCH_EXPORT:
+        return JSONResponse({"error": "Eksport er slået fra"}, 403)
     sorted_sources = sorted(
         source_frequency_db.items(), 
         key=lambda x: x[1]["count"], 
@@ -1420,6 +1440,8 @@ async def export_session():
     """
     Eksporter all data fra denne sesjonen for videre analyse.
     """
+    if not RESEARCH_EXPORT:
+        return JSONResponse({"error": "Eksport er slået fra"}, 403)
     return {
         "exported_at": datetime.now().isoformat(),
         "source_frequency": dict(source_frequency_db),
@@ -1591,7 +1613,8 @@ Spørgsmål: {user_prompt}
 
 Kay Fisker:"""
     
-    result = pipe(
+    result = await run_in_threadpool(
+        generate,
         lora_prompt,
         max_new_tokens=400,
         temperature=0.40,
@@ -1636,15 +1659,32 @@ Kay Fisker:"""
         })
 
     genealogy = await run_in_threadpool(
-        perform_full_genealogical_analysis, 
-        strata, 
-        generated_text, 
+        perform_full_genealogical_analysis,
+        strata,
+        generated_text,
         user_prompt
     )
-    
+
+    # Setningsvis kildeattribution (samme analyse som /research)
+    try:
+        response_composition = await run_in_threadpool(
+            analyze_response_composition,
+            generated_text,
+            strata
+        )
+    except Exception as e:
+        print(f"   ⚠️ analyze_response_composition feilet i /chat: {e}")
+        response_composition = {
+            "sentence_attributions": [],
+            "source_contributions": {},
+            "total_sentences": 0,
+            "high_confidence_attributions": 0,
+            "error": str(e)
+        }
+
     # Track kildebruk
     track_source_usage(strata, user_prompt, generated_text)
-    
+
     visuals = extract_visuals(generated_text)
     
     epistemic_level = genealogy.get("epistemic_levels", {}).get("primary_level", "FRIKTION")
@@ -1668,6 +1708,7 @@ Kay Fisker:"""
         "state": state,
         "intensity": min(len(strata)/8, 1.0),
         "genealogy": genealogy,
+        "response_composition": response_composition,
         "version": "v10.16",
         "model": "mixtral-8x7b" if USE_MIXTRAL else "mistral-7b-lora"
     }
@@ -1682,10 +1723,87 @@ async def get_tts(text: str):
     return FileResponse("static/tts_output.wav", media_type="audio/wav")
 
 
+# --- ELEVENLABS TTS ---
+_tts_cache = {}  # hash -> audio bytes
+TTS_MAX_CHARS = 2000  # ~500 ord, sparer credits
+
+@app.post("/tts-elevenlabs")
+async def tts_elevenlabs(req: Request):
+    """Dansk TTS via ElevenLabs. Returnerer mp3 audio."""
+    if not ELEVENLABS_API_KEY:
+        return JSONResponse({"error": "ELEVENLABS_API_KEY ikke sat"}, 500)
+
+    data = await req.json()
+    text = data.get("text", "").strip()
+    if not text:
+        return JSONResponse({"error": "Ingen tekst"}, 400)
+
+    # Truncate til max længde
+    if len(text) > TTS_MAX_CHARS:
+        # Klip ved sidste hele sætning inden grænsen
+        truncated = text[:TTS_MAX_CHARS]
+        last_period = max(truncated.rfind('.'), truncated.rfind('!'), truncated.rfind('?'))
+        if last_period > TTS_MAX_CHARS // 2:
+            text = truncated[:last_period + 1]
+        else:
+            text = truncated
+
+    # Cache-opslag
+    cache_key = hashlib.md5(f"{text}_{ELEVENLABS_VOICE_ID}".encode()).hexdigest()
+    if cache_key in _tts_cache:
+        print(f"🔊 TTS cache hit: {cache_key[:8]}")
+        return StreamingResponse(
+            iter([_tts_cache[cache_key]]),
+            media_type="audio/mpeg",
+            headers={"Content-Disposition": "inline", "Cache-Control": "public, max-age=3600"}
+        )
+
+    # Kald ElevenLabs API
+    url = f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}?output_format=mp3_44100_128"
+    headers = {
+        "Content-Type": "application/json",
+        "xi-api-key": ELEVENLABS_API_KEY,
+    }
+    payload = {
+        "text": text,
+        "model_id": ELEVENLABS_MODEL,
+        "language_code": "da",
+        "voice_settings": {
+            "stability": 0.6,
+            "similarity_boost": 0.75,
+            "style": 0.15,
+            "speed": 0.9,
+        }
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
+
+        if resp.status_code != 200:
+            print(f"❌ ElevenLabs fejl {resp.status_code}: {resp.text[:200]}")
+            return JSONResponse({"error": f"ElevenLabs API fejl: {resp.status_code}"}, 502)
+
+        audio_bytes = resp.content
+        _tts_cache[cache_key] = audio_bytes
+        print(f"🔊 TTS genereret: {len(audio_bytes)} bytes, cached som {cache_key[:8]}")
+
+        return StreamingResponse(
+            iter([audio_bytes]),
+            media_type="audio/mpeg",
+            headers={"Content-Disposition": "inline", "Cache-Control": "public, max-age=3600"}
+        )
+    except httpx.TimeoutException:
+        return JSONResponse({"error": "ElevenLabs timeout"}, 504)
+    except Exception as e:
+        print(f"❌ TTS fejl: {e}")
+        return JSONResponse({"error": str(e)}, 500)
+
+
 @app.get("/", response_class=HTMLResponse)
 async def root_view():
     try:
-        with open("static/index.html", "r") as f:
+        with open("static/index.html", "r", encoding="utf-8") as f:
             return HTMLResponse(content=f.read())
     except:
         return HTMLResponse(content="<h1>static/index.html ikke funnet</h1>")
