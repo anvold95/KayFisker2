@@ -8,7 +8,7 @@
     <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
     <script src="https://unpkg.com/lucide@latest"></script>
 </head>
 <body className="bg-[#f2f2f2] selection:bg-red-200 overflow-hidden">
@@ -59,17 +59,107 @@
             const [responseComposition, setResponseComposition] = useState(null);
             const [sourceAnalytics, setSourceAnalytics] = useState(null);
             const [showAnalyticsPanel, setShowAnalyticsPanel] = useState(false);
+
+            // URL-parameter gating for forskermodus
+            const researchAllowed = useMemo(() => {
+                const params = new URLSearchParams(window.location.search);
+                return params.get('research') === 'true';
+            }, []);
+
+            // Modal + popover state
+            const [showAboutModal, setShowAboutModal] = useState(false);
+            const [showInfoPopover, setShowInfoPopover] = useState(false);
+
+            // Voice / TTS state
+            const [isVoicePlaying, setIsVoicePlaying] = useState(false);
+            const [isVoiceLoading, setIsVoiceLoading] = useState(false);
+            const [voiceAmplitude, setVoiceAmplitude] = useState(0);
+            const audioContextRef = useRef(null);
+            const analyserRef = useRef(null);
+            const animFrameRef = useRef(null);
+            const audioElementRef = useRef(null);
+
+            const stopVoice = () => {
+                if (audioElementRef.current) {
+                    try { audioElementRef.current.stop(); } catch(e) {}
+                    audioElementRef.current = null;
+                }
+                if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+                setIsVoicePlaying(false);
+                setVoiceAmplitude(0);
+            };
+
+            const playVoice = async (text) => {
+                if (isVoicePlaying) { stopVoice(); return; }
+                setIsVoiceLoading(true);
+                try {
+                    const resp = await fetch('/tts-elevenlabs', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text })
+                    });
+                    if (!resp.ok) {
+                        const err = await resp.json();
+                        addLog(`Stemme-fejl: ${err.error || resp.status}`);
+                        return;
+                    }
+                    const blob = await resp.blob();
+                    const arrayBuffer = await blob.arrayBuffer();
+
+                    if (!audioContextRef.current) {
+                        audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                    }
+                    const ctx = audioContextRef.current;
+                    if (ctx.state === 'suspended') await ctx.resume();
+
+                    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+                    const source = ctx.createBufferSource();
+                    source.buffer = audioBuffer;
+
+                    const analyser = ctx.createAnalyser();
+                    analyser.fftSize = 256;
+                    analyser.smoothingTimeConstant = 0.8;
+                    source.connect(analyser);
+                    analyser.connect(ctx.destination);
+                    analyserRef.current = analyser;
+
+                    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+                    const tick = () => {
+                        analyser.getByteFrequencyData(dataArray);
+                        const sum = dataArray.reduce((a, b) => a + b, 0);
+                        const avg = sum / dataArray.length / 255;
+                        setVoiceAmplitude(avg);
+                        animFrameRef.current = requestAnimationFrame(tick);
+                    };
+
+                    source.onended = () => stopVoice();
+                    audioElementRef.current = source;
+                    setIsVoicePlaying(true);
+                    tick();
+                    source.start(0);
+                } catch (e) {
+                    addLog(`Stemme-fejl: ${e.message}`);
+                    stopVoice();
+                } finally {
+                    setIsVoiceLoading(false);
+                }
+            };
             
             const [viewport, setViewport] = useState({ 
                 w: typeof window !== 'undefined' ? window.innerWidth : 1200, 
                 h: typeof window !== 'undefined' ? window.innerHeight : 800 
             });
 
-            const rams = {
+            const rams = researchMode ? {
                 red: "rgba(227, 34, 25, 0.7)",
                 blue: "rgba(0, 107, 180, 0.7)",
                 orange: "rgba(255, 160, 0, 0.6)",
                 green: "rgba(34, 197, 94, 0.6)"
+            } : {
+                red: "rgba(168, 162, 158, 0.5)",
+                blue: "rgba(87, 83, 78, 0.6)",
+                orange: "rgba(168, 162, 158, 0.4)",
+                green: "rgba(120, 113, 108, 0.5)"
             };
 
             const addLog = (msg) => {
@@ -154,10 +244,10 @@
                             
                             if (matchingSeg) {
                                 const bgColor = matchingSeg.similarity > 0.7 
-                                    ? 'bg-emerald-100 border-l-4 border-emerald-500' 
+                                    ? 'bg-sky-100 border-l-4 border-sky-500' 
                                     : matchingSeg.similarity > 0.55 
                                     ? 'bg-sky-100 border-l-4 border-sky-400'
-                                    : 'bg-amber-50 border-l-4 border-amber-300';
+                                    : 'bg-stone-100 border-l-4 border-stone-300';
                                 
                                 return (
                                     <span key={i} className={`${bgColor} px-2 py-0.5 inline-block my-0.5`}>
@@ -188,15 +278,15 @@
                         <div className="space-y-3">
                             {responseComposition.sentence_attributions.map((attr, i) => (
                                 <div key={i} className={`p-3 rounded border-l-4 ${
-                                    attr.attribution_confidence === 'DIREKTE_KILDE' ? 'bg-emerald-50 border-emerald-500' :
-                                    attr.attribution_confidence === 'STERK_INDIKASJON' ? 'bg-sky-50 border-sky-400' :
-                                    attr.attribution_confidence === 'MODERAT_INDIKASJON' ? 'bg-amber-50 border-amber-400' :
+                                    attr.attribution_confidence === 'DIREKTE_KILDE' ? 'bg-sky-50 border-sky-500' :
+                                    attr.attribution_confidence === 'STERK_INDIKASJON' ? 'bg-sky-50/60 border-sky-400' :
+                                    attr.attribution_confidence === 'MODERAT_INDIKASJON' ? 'bg-stone-50 border-stone-400' :
                                     'bg-stone-50 border-stone-300'
                                 }`}>
                                     <p className="text-[12px] serif text-stone-800 mb-2">"{attr.response_sentence}"</p>
                                     <div className="flex items-center justify-between text-[9px] mono">
                                         <span className={`px-2 py-0.5 rounded ${
-                                            attr.attribution_confidence === 'DIREKTE_KILDE' ? 'bg-emerald-200 text-emerald-800' :
+                                            attr.attribution_confidence === 'DIREKTE_KILDE' ? 'bg-sky-200 text-sky-800' :
                                             attr.attribution_confidence === 'STERK_INDIKASJON' ? 'bg-sky-200 text-sky-800' :
                                             'bg-stone-200 text-stone-600'
                                         }`}>{attr.attribution_confidence?.replace(/_/g, ' ')}</span>
@@ -246,10 +336,10 @@
                                 ))}
                             </div>
                             {searchLog.selection_reasoning?.length > 0 && (
-                                <div className="bg-amber-50 p-3 rounded border border-amber-200">
-                                    <div className="text-amber-700 mb-2">Seleksjonsresonnement:</div>
+                                <div className="bg-stone-50 p-3 rounded border border-stone-200">
+                                    <div className="text-stone-600 mb-2">Seleksjonsresonnement:</div>
                                     {searchLog.selection_reasoning.map((step, i) => (
-                                        <div key={i} className="text-amber-900 mb-1">{step.step}. {step.reason} → {step.source}</div>
+                                        <div key={i} className="text-stone-700 mb-1">{step.step}. {step.reason} → {step.source}</div>
                                     ))}
                                 </div>
                             )}
@@ -275,13 +365,13 @@
                                 <div className="text-2xl font-bold text-sky-700">{sourceAnalytics.summary?.total_queries || 0}</div>
                                 <div className="text-[9px] mono text-sky-600">Queries</div>
                             </div>
-                            <div className="bg-emerald-50 p-3 rounded text-center">
-                                <div className="text-2xl font-bold text-emerald-700">{sourceAnalytics.summary?.unique_sources_cited || 0}</div>
-                                <div className="text-[9px] mono text-emerald-600">Unike kilder</div>
+                            <div className="bg-sky-50 p-3 rounded text-center">
+                                <div className="text-2xl font-bold text-sky-700">{sourceAnalytics.summary?.unique_sources_cited || 0}</div>
+                                <div className="text-[9px] mono text-sky-600">Unike kilder</div>
                             </div>
-                            <div className="bg-amber-50 p-3 rounded text-center">
-                                <div className="text-2xl font-bold text-amber-700">{sourceAnalytics.summary?.total_citations || 0}</div>
-                                <div className="text-[9px] mono text-amber-600">Siteringer</div>
+                            <div className="bg-stone-50 p-3 rounded text-center">
+                                <div className="text-2xl font-bold text-stone-700">{sourceAnalytics.summary?.total_citations || 0}</div>
+                                <div className="text-[9px] mono text-stone-600">Siteringer</div>
                             </div>
                         </div>
                         {sourceAnalytics.top_cited_sources?.length > 0 && (
@@ -318,87 +408,153 @@
                 };
             }, [selectedSources.length, showGenealogy]);
 
-            const getSmartPosition = (year, existingNodes = []) => {
-                const allNodes = [...activeStrata, ...visualNodes, ...existingNodes];
-                const yearNum = parseInt(year) || 1950;
-                const age = 2024 - yearNum;
-                const baseDepth = 15 + Math.min((age / 100) * 60, 60);
-                
-                const forbiddenZone = { xMin: 10, xMax: 90, yMin: 65, yMax: 100 };
-                const minDistance = 30;
-                
-                const isValidPosition = (x, y) => {
-                    if (x >= forbiddenZone.xMin && x <= forbiddenZone.xMax &&
-                        y >= forbiddenZone.yMin && y <= forbiddenZone.yMax) return false;
-                    if (x < 3 || x > 97 || y < 3 || y > 72) return false;
-                    
-                    for (const node of allNodes) {
-                        const dx = Math.abs(node.pos.x - x);
-                        const dy = Math.abs(node.pos.y - y);
-                        const distance = Math.sqrt(dx * dx + dy * dy);
-                        if (distance < minDistance) return false;
-                    }
-                    return true;
-                };
-                
-                for (let radius = 0; radius <= 50; radius += 10) {
-                    for (let i = 0; i < 28; i++) {
-                        const angle = (i / 28) * 2 * Math.PI;
-                        const x = 50 + radius * Math.cos(angle);
-                        const y = baseDepth + radius * 0.4 * Math.sin(angle);
-                        if (isValidPosition(x, y)) return { x, y };
-                    }
-                }
-                
-                for (let y = 8; y <= 70; y += 8) {
-                    for (let x = 8; x <= 92; x += 8) {
-                        if (isValidPosition(x, y)) return { x, y };
-                    }
-                }
-                
-                return { x: allNodes.length % 2 === 0 ? 8 : 92, y: 20 };
+            const SIDEBAR_WIDTH = 200;
+            const RIGHT_PANEL_WIDTH = 280;
+            const CARD_W = 240;
+            const CARD_H = 90;
+            const isMobile = viewport.w < 768;
+            const rightPanelOpen = selectedSources.length > 0 || showGenealogy;
+
+            const canvasBounds = useMemo(() => {
+                const left = isMobile ? 0 : SIDEBAR_WIDTH + 20;
+                const top = 60;
+                const right = isMobile ? viewport.w : viewport.w - (rightPanelOpen ? RIGHT_PANEL_WIDTH : 0) - 20;
+                const bottom = viewport.h - 200;
+                return { left, top, right, bottom, w: Math.max(1, right - left), h: Math.max(1, bottom - top) };
+            }, [viewport.w, viewport.h, rightPanelOpen]);
+
+            const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+            const dragStartPos = useRef(null);
+            const hasDragged = useRef(false);
+            const pendingDragNode = useRef(null);
+            const dragOffsetRef = useRef({ x: 0, y: 0 });
+            const boundsRef = useRef(canvasBounds);
+            boundsRef.current = canvasBounds;
+            const DRAG_THRESHOLD = 5;
+
+            const setNodeFromPointer = (nodeId, clientX, clientY) => {
+                const b = boundsRef.current;
+                const off = dragOffsetRef.current;
+                const px = clientX - off.x;
+                const py = clientY - off.y;
+                const xPercent = clamp((px - b.left) / b.w, 0.05, 0.95);
+                const yPercent = clamp((py - b.top) / b.h, 0.05, 0.95);
+                setActiveStrata(prev => prev.map(s =>
+                    s.id === nodeId ? { ...s, onCanvas: true, canvasPos: { xPercent, yPercent } } : s
+                ));
             };
 
             const handleMouseDown = (e, nodeId) => {
                 if (e.button !== 0) return;
                 e.preventDefault();
-                const node = activeStrata.find(s => s.id === nodeId);
-                if (!node) return;
-                
                 const rect = e.currentTarget.getBoundingClientRect();
-                setDragOffset({
-                    x: e.clientX - rect.left,
-                    y: e.clientY - rect.top
-                });
-                setDraggedNode(nodeId);
+                // For sidebar grabs, use card-relative offset so cursor lands inside future canvas card
+                const node = activeStrata.find(s => s.id === nodeId);
+                const fromSidebar = !node?.onCanvas;
+                const off = fromSidebar
+                    ? { x: CARD_W / 2, y: CARD_H / 2 }
+                    : { x: e.clientX - rect.left, y: e.clientY - rect.top };
+                dragOffsetRef.current = off;
+                setDragOffset(off);
+                dragStartPos.current = { x: e.clientX, y: e.clientY };
+                hasDragged.current = false;
+                pendingDragNode.current = nodeId;
+                window.addEventListener('mousemove', handleMouseMove);
+                window.addEventListener('mouseup', handleMouseUp);
             };
 
             const handleMouseMove = (e) => {
-                if (!draggedNode) return;
-                const newX = ((e.clientX - dragOffset.x) / viewport.w) * 100;
-                const newY = ((e.clientY - dragOffset.y) / viewport.h) * 100;
-                const clampedX = Math.max(5, Math.min(95, newX));
-                const clampedY = Math.max(5, Math.min(85, newY));
-                
-                setActiveStrata(prev => prev.map(s => 
-                    s.id === draggedNode ? { ...s, pos: { x: clampedX, y: clampedY } } : s
+                if (!pendingDragNode.current && !draggedNode) return;
+                const dx = e.clientX - (dragStartPos.current?.x || 0);
+                const dy = e.clientY - (dragStartPos.current?.y || 0);
+                if (!hasDragged.current && (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD)) {
+                    hasDragged.current = true;
+                    setDraggedNode(pendingDragNode.current);
+                }
+                if (!hasDragged.current) return;
+                const nodeId = draggedNode || pendingDragNode.current;
+                setNodeFromPointer(nodeId, e.clientX, e.clientY);
+            };
+
+            const handleMouseUp = (e) => {
+                window.removeEventListener('mousemove', handleMouseMove);
+                window.removeEventListener('mouseup', handleMouseUp);
+                const nodeId = draggedNode || pendingDragNode.current;
+                if (nodeId && hasDragged.current && e) {
+                    const b = boundsRef.current;
+                    // Drop back into sidebar zone (left of canvas)
+                    if (e.clientX < b.left) {
+                        setActiveStrata(prev => prev.map(s =>
+                            s.id === nodeId ? { ...s, onCanvas: false, canvasPos: null, autoPopped: false } : s
+                        ));
+                    }
+                }
+                setDraggedNode(null);
+                pendingDragNode.current = null;
+            };
+
+            const handleNodeClick = (s) => {
+                if (hasDragged.current) return;
+                toggleSource(s);
+            };
+
+            const handleReturnToSidebar = (e, s) => {
+                e.stopPropagation();
+                setActiveStrata(prev => prev.map(n =>
+                    n.id === s.id ? { ...n, onCanvas: false, canvasPos: null, autoPopped: false } : n
                 ));
             };
 
-            const handleMouseUp = () => {
-                setDraggedNode(null);
-            };
-
+            // Auto-pop / unpop cards when selectedConcept changes (sync with timeline panel)
             useEffect(() => {
-                if (draggedNode) {
-                    window.addEventListener('mousemove', handleMouseMove);
-                    window.addEventListener('mouseup', handleMouseUp);
-                    return () => {
-                        window.removeEventListener('mousemove', handleMouseMove);
-                        window.removeEventListener('mouseup', handleMouseUp);
-                    };
+                if (!selectedConcept) {
+                    // Concept cleared: return autoPopped cards, keep manual ones
+                    setActiveStrata(prev => prev.map(n =>
+                        n.autoPopped ? { ...n, onCanvas: false, canvasPos: null, autoPopped: false } : n
+                    ));
+                    return;
                 }
-            }, [draggedNode, dragOffset]);
+                const conceptData = genealogy?.concept_genealogies?.[selectedConcept];
+                const thematic = genealogy?.discursive_shifts?.thematic_shifts?.find(t => t.term === selectedConcept);
+                const matchIdsByConcept = new Set(conceptData?.occurrences?.map(o => o.source_id) || []);
+                const matchRefsByThematic = new Set(thematic?.occurrences?.map(o => o.source) || []);
+                setActiveStrata(prev => {
+                    const matches = prev.filter(s =>
+                        matchIdsByConcept.has(s.id) || matchRefsByThematic.has(s.ref)
+                    );
+                    if (matches.length === 0) return prev;
+                    // Lay matches out on a horizontal arc, sorted by year
+                    const sorted = [...matches].sort((a, b) => (parseInt(a.year) || 0) - (parseInt(b.year) || 0));
+                    const positions = new Map();
+                    sorted.forEach((s, i) => {
+                        const t = sorted.length === 1 ? 0.5 : i / (sorted.length - 1);
+                        const xPercent = 0.15 + 0.7 * t;
+                        const yPercent = 0.35 + 0.15 * Math.sin(t * Math.PI);
+                        positions.set(s.id, { xPercent, yPercent });
+                    });
+                    return prev.map(s => {
+                        if (positions.has(s.id)) {
+                            // Don't override a manually-placed card; mark as auto only if not already onCanvas
+                            if (s.onCanvas && !s.autoPopped) return s;
+                            return { ...s, onCanvas: true, canvasPos: positions.get(s.id), autoPopped: true };
+                        }
+                        // Cards that no longer match: return if they were auto
+                        if (s.autoPopped) return { ...s, onCanvas: false, canvasPos: null, autoPopped: false };
+                        return s;
+                    });
+                });
+            }, [selectedConcept, genealogy]);
+
+            // When the right panel closes (timeline hidden + no selected sources), return auto-popped cards
+            useEffect(() => {
+                if (!rightPanelOpen) {
+                    setActiveStrata(prev => prev.some(n => n.autoPopped)
+                        ? prev.map(n => n.autoPopped ? { ...n, onCanvas: false, canvasPos: null, autoPopped: false } : n)
+                        : prev
+                    );
+                }
+            }, [rightPanelOpen]);
 
             const executeGenealogicalRAG = async (text) => {
                 if (isSynthesizing) return;
@@ -450,8 +606,9 @@
                                 author: s.metadata?.author || s.author,
                                 excerpt: s.full_text?.substring(0, 200),
                                 excerpt_relevance: s.segment_analysis?.statistics?.max_similarity || 0,
-                                pos: getSmartPosition(s.metadata?.year || s.year, newStrata),
-                                color: (s.type || '').toUpperCase() === "PRIMARY" ? rams.blue : 
+                                onCanvas: false,
+                                canvasPos: null,
+                                color: (s.type || '').toUpperCase() === "PRIMARY" ? rams.blue :
                                        (s.type || '').toUpperCase() === "QUOTES" ? rams.orange : rams.red
                             });
                         });
@@ -479,8 +636,9 @@
                         data.strata.forEach((s, i) => {
                             newStrata.push({
                                 ...s,
-                                pos: getSmartPosition(s.year, newStrata),
-                                color: s.type === "PRIMARY" ? rams.blue : 
+                                onCanvas: false,
+                                canvasPos: null,
+                                color: s.type === "PRIMARY" ? rams.blue :
                                        s.type === "QUOTES" ? rams.orange : rams.red
                             });
                         });
@@ -533,12 +691,12 @@
                     if (match) {
                         const isActive = visualNodes.find(n => n.keyword === match.keyword);
                         return (
-                            <span 
+                            <span
                                 key={i}
                                 onClick={() => spawnVisual(match)}
                                 className={`cursor-pointer transition-all border-b-2 font-medium mx-0.5 px-1 rounded-sm ${
-                                    isActive 
-                                        ? 'border-blue-500 text-blue-700 bg-blue-50' 
+                                    isActive
+                                        ? 'border-blue-500 text-blue-700 bg-blue-50'
                                         : 'border-dashed border-gray-400 text-gray-700 hover:border-blue-400 hover:bg-blue-50/50'
                                 }`}
                                 title="Klik for at projicere billede">
@@ -548,6 +706,103 @@
                         );
                     }
                     return part;
+                });
+            };
+
+            // --- INLINE KILDEATTRIBUTION ---
+            const [attrTooltip, setAttrTooltip] = useState(null); // { x, y, attribution }
+            const [pulseLines, setPulseLines] = useState([]); // [{ id, from:{x,y}, to:{x,y} }]
+
+            const ATTR_STYLE = {
+                DIREKTE_KILDE:      { marker: y => `[${y || '?'}]`, underline: 'solid 1.5px rgba(135,167,196,0.55)', tone: 'attr' },
+                STERK_INDIKASJON:   { marker: y => `[${y || '?'}]`, underline: 'solid 1.5px rgba(135,167,196,0.55)', tone: 'attr' },
+                MODERAT_INDIKASJON: { marker: y => `(${y || '?'})`, underline: 'dashed 1px rgba(135,167,196,0.4)',  tone: 'attr' },
+                SVAK_INDIKASJON:    { marker: () => '[syntese]',     underline: 'none',                              tone: 'synth' },
+                INGEN_KLAR_KILDE:   { marker: () => '[syntese]',     underline: 'none',                              tone: 'synth' },
+                FEIL_VED_ANALYSE:   { marker: () => null,            underline: 'none',                              tone: 'synth' }
+            };
+
+            const spawnPulseLine = (fromX, fromY, toX, toY) => {
+                const id = `pulse-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                setPulseLines(prev => [...prev, { id, from: { x: fromX, y: fromY }, to: { x: toX, y: toY } }]);
+                setTimeout(() => setPulseLines(prev => prev.filter(p => p.id !== id)), 2500);
+            };
+
+            const handleAttributionClick = (e, attribution) => {
+                const sourceMeta = attribution.best_matching_source;
+                if (!sourceMeta?.id) return;
+                const target = activeStrata.find(s => s.id === sourceMeta.id);
+                if (!target) return;
+                const fromX = e.clientX;
+                const fromY = e.clientY;
+                if (!target.onCanvas) {
+                    // Place card at a free-ish position on canvas
+                    const existing = activeStrata.filter(s => s.onCanvas).length;
+                    const xPercent = 0.2 + 0.6 * ((existing * 0.37) % 1);
+                    const yPercent = 0.25 + 0.5 * ((existing * 0.71) % 1);
+                    setActiveStrata(prev => prev.map(s =>
+                        s.id === target.id ? { ...s, onCanvas: true, canvasPos: { xPercent, yPercent }, autoPopped: false } : s
+                    ));
+                    // Compute pixel destination from those new percents
+                    const b = canvasBounds;
+                    spawnPulseLine(fromX, fromY, b.left + b.w * xPercent + CARD_W / 2, b.top + b.h * yPercent + CARD_H / 2);
+                } else {
+                    const c = getNodeCenter(target);
+                    if (c) spawnPulseLine(fromX, fromY, c.x, c.y);
+                }
+            };
+
+            const handleAttributionHover = (e, attribution) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setAttrTooltip({ x: rect.left + rect.width / 2, y: rect.top, attribution });
+            };
+
+            const renderResponseAttributed = (text, composition) => {
+                const attrs = composition?.sentence_attributions;
+                if (!attrs || attrs.length === 0) return renderResponseWithVisuals(text);
+
+                // Split text the same way backend does, but keep mapping by index
+                const sentences = text.split(/(?<=[.!?])\s+/).filter(s => s.trim().length > 10);
+
+                return sentences.map((sentence, i) => {
+                    const attr = attrs.find(a => a.sentence_index === i) || attrs[i];
+                    const conf = attr?.attribution_confidence || 'INGEN_KLAR_KILDE';
+                    const style = ATTR_STYLE[conf] || ATTR_STYLE.INGEN_KLAR_KILDE;
+                    const year = attr?.best_matching_source?.year;
+                    const marker = style.marker(year);
+                    const isSynth = style.tone === 'synth';
+                    const sentenceContent = renderResponseWithVisuals(sentence);
+
+                    return (
+                        <span key={`s-${i}`}>
+                            <span style={{
+                                borderBottom: style.underline === 'none' ? 'none' : style.underline,
+                                paddingBottom: '1px',
+                                color: isSynth ? 'rgba(120,113,108,0.85)' : 'inherit'
+                            }}>
+                                {sentenceContent}
+                            </span>
+                            {marker && (
+                                <sup
+                                    onClick={(e) => !isSynth && handleAttributionClick(e, attr)}
+                                    onMouseEnter={(e) => !isSynth && handleAttributionHover(e, attr)}
+                                    onMouseLeave={() => setAttrTooltip(null)}
+                                    className="mono"
+                                    style={{
+                                        fontSize: '9px',
+                                        margin: '0 3px',
+                                        cursor: isSynth ? 'default' : 'pointer',
+                                        fontStyle: 'normal',
+                                        color: isSynth ? 'rgba(168,162,158,0.8)' : 'rgba(135,167,196,0.9)',
+                                        verticalAlign: 'super',
+                                        userSelect: 'none'
+                                    }}>
+                                    {marker}
+                                </sup>
+                            )}
+                            {i < sentences.length - 1 ? ' ' : ''}
+                        </span>
+                    );
                 });
             };
 
@@ -660,11 +915,12 @@
             };
 
             const handleSubmit = () => executeGenealogicalRAG(documentText);
-            const handleKeyPress = (e) => { 
-                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleSubmit();
+            const handleKeyPress = (e) => {
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit(); }
             };
 
             const resetAll = () => {
+                stopVoice();
                 setDocumentText("");
                 setLastQuery("");
                 setSyntheticResponse("");
@@ -682,147 +938,52 @@
                 setShowAnalyticsPanel(false);
             };
 
-            useEffect(() => {
-                const simulationLoop = setInterval(() => {
-                    setActiveStrata(currentNodes => {
-                        if (currentNodes.length < 2) return currentNodes;
+            // Sorted sidebar sources (chronological)
+            const sidebarSources = useMemo(() =>
+                [...activeStrata].sort((a, b) => (parseInt(a.year) || 0) - (parseInt(b.year) || 0)),
+            [activeStrata]);
 
-                        let hasMovement = false;
-                        
-                        const nextNodes = currentNodes.map(n => ({
-                            ...n, 
-                            pos: { ...n.pos },
-                            velocity: { x: 0, y: 0 }
-                        }));
+            const canvasNodes = activeStrata.filter(s => s.onCanvas);
 
-                        const REPULSION_DIST = 32;
-                        const REPULSION_STRENGTH = 0.4;
-                        const FORBIDDEN_REPULSION = 0.8;
-                        const EDGE_REPULSION = 0.5;
-                        
-                        const chatBoxZone = { 
-                            xMin: 18, xMax: 82,
-                            yMin: 65, yMax: 100
-                        };
-                        
-                        for (let i = 0; i < nextNodes.length; i++) {
-                            const nodeA = nextNodes[i];
-                            
-                            if (nodeA.id === draggedNode) continue;
-
-                            if (nodeA.pos.y > chatBoxZone.yMin - 5 && 
-                                nodeA.pos.x > chatBoxZone.xMin && 
-                                nodeA.pos.x < chatBoxZone.xMax) {
-                                const sideForce = (nodeA.pos.x > 50 ? 1 : -1) * 0.2;
-                                
-                                nodeA.pos.y -= FORBIDDEN_REPULSION;
-                                nodeA.pos.x += sideForce;
-                                hasMovement = true;
-                            }
-
-                            const MARGIN = 5;
-                            if (nodeA.pos.x < MARGIN) {
-                                nodeA.pos.x += EDGE_REPULSION * (MARGIN - nodeA.pos.x);
-                                hasMovement = true;
-                            }
-                            if (nodeA.pos.x > 100 - MARGIN) {
-                                nodeA.pos.x -= EDGE_REPULSION * (nodeA.pos.x - (100 - MARGIN));
-                                hasMovement = true;
-                            }
-                            if (nodeA.pos.y < MARGIN) {
-                                nodeA.pos.y += EDGE_REPULSION * (MARGIN - nodeA.pos.y);
-                                hasMovement = true;
-                            }
-                            if (nodeA.pos.y > 72 - MARGIN) {
-                                nodeA.pos.y -= EDGE_REPULSION * (nodeA.pos.y - (72 - MARGIN));
-                                hasMovement = true;
-                            }
-
-                            for (let j = 0; j < nextNodes.length; j++) {
-                                if (i === j) continue;
-                                const nodeB = nextNodes[j];
-
-                                const dx = (nodeA.pos.x - nodeB.pos.x) * 1.6; 
-                                const dy = nodeA.pos.y - nodeB.pos.y;
-                                const distance = Math.sqrt(dx * dx + dy * dy);
-
-                                if (distance > 0 && distance < REPULSION_DIST) {
-                                    const force = (REPULSION_DIST - distance) / REPULSION_DIST;
-                                    const pushX = (dx / distance) * force * REPULSION_STRENGTH;
-                                    const pushY = (dy / distance) * force * REPULSION_STRENGTH;
-
-                                    nodeA.pos.x += pushX;
-                                    nodeA.pos.y += pushY;
-                                    
-                                    hasMovement = true;
-                                }
-                            }
-
-                            if (nodeA.pos.x < 2) nodeA.pos.x = 2;
-                            if (nodeA.pos.x > 98) nodeA.pos.x = 98;
-                            if (nodeA.pos.y < 2) nodeA.pos.y = 2;
-                            if (nodeA.pos.y > 72) nodeA.pos.y = 72;
-                        }
-
-                        return hasMovement ? nextNodes : currentNodes;
-                    });
-                }, 25);
-
-                return () => clearInterval(simulationLoop);
-            }, [draggedNode, activeStrata.length]);
-
-            const renderTimeline = () => {
-                const timeline = genealogy?.discursive_shifts?.timeline;
-                if (!timeline || timeline.length === 0) return null;
-                
-                const sortedSources = [...activeStrata].sort((a, b) => (parseInt(a.year) || 0) - (parseInt(b.year) || 0));
-                
-                return sortedSources.map((source, i) => {
-                    if (i === 0) return null;
-                    const prev = sortedSources[i - 1];
-                    
-                    return (
-                        <g key={`timeline-${i}`}>
-                            <line 
-                                x1={`${prev.pos.x}%`} y1={`${prev.pos.y}%`}
-                                x2={`${source.pos.x}%`} y2={`${source.pos.y}%`}
-                                stroke="#a8a29e" strokeWidth="1"
-                                strokeDasharray="4,4" 
-                                opacity="0.4"
-                            />
-                        </g>
-                    );
-                });
+            // Pixel center of a canvas node, in viewport coordinates.
+            const getNodeCenter = (node) => {
+                if (!node.onCanvas || !node.canvasPos) return null;
+                const b = canvasBounds;
+                const px = b.left + b.w * node.canvasPos.xPercent;
+                const py = b.top + b.h * node.canvasPos.yPercent;
+                return { x: px + CARD_W / 2, y: py + CARD_H / 2 };
             };
 
             const renderConceptConnections = () => {
                 if (!selectedConcept || !genealogy?.concept_genealogies?.[selectedConcept]) return null;
                 const conceptData = genealogy.concept_genealogies[selectedConcept];
                 const sourceIds = conceptData.occurrences.map(o => o.source_id);
-                const connectedNodes = activeStrata.filter(s => sourceIds.includes(s.id));
-                
+                const connectedNodes = activeStrata
+                    .filter(s => sourceIds.includes(s.id))
+                    .map(s => ({ ...s, center: getNodeCenter(s) }))
+                    .filter(s => s.center);
+
                 return connectedNodes.map((node, i) => {
                     if (i === 0) return null;
                     const prev = connectedNodes[i - 1];
-                    
-                    const midX = (prev.pos.x + node.pos.x) / 2;
-                    const midY = (prev.pos.y + node.pos.y) / 2;
-                    
+                    const midX = (prev.center.x + node.center.x) / 2;
+                    const midY = (prev.center.y + node.center.y) / 2;
+
                     return (
                         <g key={`concept-${i}`}>
-                            <line 
-                                x1={`${prev.pos.x}%`} y1={`${prev.pos.y}%`}
-                                x2={`${node.pos.x}%`} y2={`${node.pos.y}%`}
+                            <line
+                                x1={prev.center.x} y1={prev.center.y}
+                                x2={node.center.x} y2={node.center.y}
                                 stroke="#0ea5e9" strokeWidth="1.5"
                                 strokeDasharray="6,4" opacity="0.4"
                             />
-                            <line 
-                                x1={`${prev.pos.x}%`} y1={`${prev.pos.y}%`}
-                                x2={`${node.pos.x}%`} y2={`${node.pos.y}%`}
+                            <line
+                                x1={prev.center.x} y1={prev.center.y}
+                                x2={node.center.x} y2={node.center.y}
                                 stroke="#0ea5e9" strokeWidth="3"
-                                strokeDasharray="20,200" 
+                                strokeDasharray="20,200"
                                 opacity="0.6"
-                                style={{ 
+                                style={{
                                     filter: 'blur(2px)',
                                     animation: `dash-flow-${i} 3s linear infinite`
                                 }}
@@ -835,15 +996,15 @@
                                     100% { stroke-dashoffset: 0; opacity: 0; }
                                 }
                             `}</style>
-                            <line 
-                                x1={`${prev.pos.x}%`} y1={`${prev.pos.y}%`}
-                                x2={`${node.pos.x}%`} y2={`${node.pos.y}%`}
+                            <line
+                                x1={prev.center.x} y1={prev.center.y}
+                                x2={node.center.x} y2={node.center.y}
                                 stroke="#0ea5e9" strokeWidth="6"
                                 opacity="0.04"
                                 style={{ filter: 'blur(4px)' }}
                             />
-                            <circle 
-                                cx={`${midX}%`} cy={`${midY}%`} r="2.5"
+                            <circle
+                                cx={midX} cy={midY} r="2.5"
                                 fill="#0ea5e9" opacity="0.6"
                             />
                         </g>
@@ -855,22 +1016,23 @@
                 if (!selectedConcept) return null;
                 const thematic = genealogy?.discursive_shifts?.thematic_shifts?.find(t => t.term === selectedConcept);
                 if (!thematic) return null;
-                
+
                 const connectedSources = thematic.occurrences
                     .map(o => activeStrata.find(s => s.ref === o.source))
-                    .filter(Boolean);
-                
+                    .filter(Boolean)
+                    .map(s => ({ ...s, center: getNodeCenter(s) }))
+                    .filter(s => s.center);
+
                 return connectedSources.map((node, i) => {
                     if (i === 0) return null;
                     const prev = connectedSources[i - 1];
-                    
                     return (
                         <g key={`thematic-${i}`}>
-                            <line 
-                                x1={`${prev.pos.x}%`} y1={`${prev.pos.y}%`}
-                                x2={`${node.pos.x}%`} y2={`${node.pos.y}%`}
-                                stroke="#10b981" strokeWidth="2"
-                                strokeDasharray="8,4" opacity="0.5"
+                            <line
+                                x1={prev.center.x} y1={prev.center.y}
+                                x2={node.center.x} y2={node.center.y}
+                                stroke="#78716c" strokeWidth="1.5"
+                                strokeDasharray="8,4" opacity="0.4"
                             />
                         </g>
                     );
@@ -878,9 +1040,9 @@
             };
 
             return (
-                <div className="h-screen w-screen flex flex-col relative bg-[#f2f2f2] font-sans overflow-hidden">
+                <div className="h-screen w-screen flex flex-col relative bg-[#f2f2f2] font-mono overflow-hidden">
                     <style>{`
-                        body { font-family: 'Inter', sans-serif; overflow: hidden; background: radial-gradient(circle at center, #fdfdfd 0%, #ebebeb 100%); }
+                        body { font-family: 'IBM Plex Mono', monospace; overflow: hidden; background: radial-gradient(circle at center, #fdfdfd 0%, #ebebeb 100%); }
                         .serif { font-family: 'Libre Baskerville', serif; }
                         .mono { font-family: 'IBM Plex Mono', monospace; }
                         
@@ -903,6 +1065,22 @@
                         
                         @keyframes breathe { 0% { opacity: 0; transform: scale(0.9); } 50% { opacity: 0.3; transform: scale(1.05); } 100% { opacity: 0; transform: scale(1.2); } }
                         .animate-breathe { animation: breathe 5s ease-in-out infinite; }
+
+                        @keyframes card-breathe {
+                            0%, 100% { transform: translateY(0); }
+                            50% { transform: translateY(-1.5px); }
+                        }
+                        .animate-card-breathe { animation: card-breathe 6s ease-in-out infinite; }
+
+                        @keyframes attr-pulse-fade {
+                            0%   { opacity: 0; }
+                            15%  { opacity: 0.95; }
+                            70%  { opacity: 0.7; }
+                            100% { opacity: 0; }
+                        }
+                        .attr-pulse { animation: attr-pulse-fade 2.5s ease-out forwards; }
+                        .attr-pulse line { animation: attr-pulse-dash 2.5s linear forwards; }
+                        @keyframes attr-pulse-dash { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
                         
                         .glass-membrane { background: linear-gradient(135deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.05)); backdrop-filter: blur(50px) saturate(180%); border: 1px solid rgba(255, 255, 255, 0.3); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.15), inset 0 0 15px rgba(255, 255, 255, 0.1); }
                         
@@ -910,7 +1088,7 @@
                         .source-node:hover { scale: 1.01; z-index: 100; background: rgba(255, 255, 255, 0.95) !important; box-shadow: 0 20px 40px -10px rgba(0, 0, 0, 0.15); width: 340px !important; }
                         .source-node.active { border: 2px solid black; box-shadow: 0 20px 60px rgba(0,0,0,0.15); z-index: 50; width: 400px !important; background: rgba(255, 255, 255, 0.95); }
                         .source-node.dragging { opacity: 0.7; cursor: grabbing; z-index: 200; }
-                        .research-border { border: 2px solid #f59e0b !important; box-shadow: 0 0 20px rgba(245, 158, 11, 0.2); }
+                        .research-border { border: 2px solid #0284c7 !important; box-shadow: 0 0 20px rgba(2, 132, 199, 0.15); }
                         
                         .visual-node { border-radius: 4px; overflow: hidden; border: 4px solid white; box-shadow: 0 10px 30px rgba(0,0,0,0.15); opacity: 0; animation: pop-in 0.6s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; animation-delay: 1.2s; }
                         @keyframes pop-in { 0% { opacity: 0; transform: translate(-50%, -50%) scale(0.5); } 100% { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
@@ -941,220 +1119,329 @@
                         }
                     `}</style>
 
-                    <header className="h-12 border-b border-white/40 flex items-center justify-between px-6 z-50 fixed top-0 w-full bg-white/20 backdrop-blur-md">
-                        <div className="flex items-center gap-6">
-                            <div className="flex items-center gap-2">
-                                <div className="w-5 h-5 bg-[#e32219] flex items-center justify-center text-white font-black text-[10px]">F</div>
-                                <h1 className="text-[11px] font-extrabold uppercase tracking-[0.4em]">Genealogisk Apparat v.10.16</h1>
-                            </div>
-                            <span className={`text-[10px] font-bold tracking-widest uppercase ${isSynthesizing ? 'text-blue-500 animate-pulse' : 'text-gray-400'}`}>{discursiveState}</span>
-                            
-                            {genealogy?.epistemic_levels && (
-                                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-stone-100/80">
-                                    <span className={`text-[9px] mono font-medium tracking-wide ${
-                                        genealogy.epistemic_levels.primary_level === 'ARKIVFAKTA' ? 'text-emerald-700' :
-                                        genealogy.epistemic_levels.primary_level === 'ARKIVNÆR FORTOLKNING' ? 'text-sky-700' :
-                                        'text-amber-700'
+                    {/* INFO-IKON + FORSKERMODUS ØVERST-HØJRE */}
+                    <div className="fixed top-4 right-4 z-[100] flex items-center gap-2">
+                        {researchAllowed && (
+                            <>
+                                <button
+                                    onClick={() => setResearchMode(!researchMode)}
+                                    className={`px-3 py-1 rounded-full text-[9px] mono font-bold tracking-wide transition-all ${
+                                        researchMode
+                                            ? 'bg-sky-600 text-white shadow-lg shadow-sky-600/30'
+                                            : 'bg-white/80 backdrop-blur-sm text-stone-500 hover:bg-sky-50 hover:text-sky-700 border border-stone-200/60'
                                     }`}>
-                                        {genealogy.epistemic_levels.primary_level}
-                                    </span>
-                                </div>
-                            )}
-                        </div>
-                        
-                        <div className="flex items-center gap-4">
-                            {/* v10.16: FORSKERMODUS TOGGLE */}
-                            <button 
-                                onClick={() => setResearchMode(!researchMode)}
-                                className={`px-4 py-1.5 rounded-full text-[10px] mono font-bold tracking-wide transition-all ${
-                                    researchMode 
-                                        ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30' 
-                                        : 'bg-stone-100 text-stone-600 hover:bg-amber-100 hover:text-amber-700'
-                                }`}>
-                                🔬 Forsker {researchMode ? 'PÅ' : 'AV'}
+                                    🔬 {researchMode ? 'PÅ' : 'AV'}
+                                </button>
+                                {researchMode && (
+                                    <>
+                                        <button onClick={fetchSourceAnalytics} className="px-2 py-1 rounded-full text-[8px] mono font-medium bg-white/80 backdrop-blur-sm hover:bg-stone-100 border border-stone-200/60">📊</button>
+                                        <button onClick={exportCurrentAnalysis} disabled={!syntheticResponse} className="px-2 py-1 rounded-full text-[8px] mono font-medium bg-white/80 backdrop-blur-sm hover:bg-stone-100 border border-stone-200/60 disabled:opacity-30">💾</button>
+                                        <button onClick={exportSession} className="px-2 py-1 rounded-full text-[8px] mono font-medium bg-white/80 backdrop-blur-sm hover:bg-stone-100 border border-stone-200/60">📦</button>
+                                    </>
+                                )}
+                            </>
+                        )}
+                        <button
+                            onClick={() => setShowGenealogy(!showGenealogy)}
+                            className={`px-2 py-1 rounded-full text-[8px] mono font-medium tracking-wide transition-all border ${
+                                showGenealogy ? 'bg-stone-700 text-white border-stone-700' : 'bg-white/80 backdrop-blur-sm text-stone-500 border-stone-200/60 hover:bg-stone-100'
+                            }`}>
+                            tidslinje
+                        </button>
+                        <div className="relative">
+                            <button
+                                onClick={() => setShowInfoPopover(!showInfoPopover)}
+                                className={`w-[18px] h-[18px] rounded-full flex items-center justify-center transition-all ${
+                                    showInfoPopover
+                                        ? 'bg-stone-700 text-white'
+                                        : 'bg-transparent text-stone-500 hover:bg-stone-700 hover:text-white'
+                                }`}
+                                style={{ border: '0.5px solid #d6d3d1' }}>
+                                <span className="serif italic text-[10px] leading-none">i</span>
                             </button>
-                            
-                            {researchMode && (
-                                <>
-                                    <button 
-                                        onClick={fetchSourceAnalytics}
-                                        className="px-3 py-1.5 rounded-full text-[9px] mono font-medium bg-stone-100 hover:bg-stone-200">
-                                        📊 Statistikk
-                                    </button>
-                                    <button 
-                                        onClick={exportCurrentAnalysis}
-                                        disabled={!syntheticResponse}
-                                        className="px-3 py-1.5 rounded-full text-[9px] mono font-medium bg-stone-100 hover:bg-stone-200 disabled:opacity-30">
-                                        💾 Eksporter
-                                    </button>
-                                    <button 
-                                        onClick={exportSession}
-                                        className="px-3 py-1.5 rounded-full text-[9px] mono font-medium bg-stone-100 hover:bg-stone-200">
-                                        📦 Sesjon
-                                    </button>
-                                </>
-                            )}
-                            
-                            <button 
-                                onClick={() => setShowGenealogy(!showGenealogy)}
-                                className={`px-3 py-1.5 rounded-full text-[9px] mono font-medium tracking-wide transition-all ${
-                                    showGenealogy ? 'bg-stone-700 text-white' : 'bg-stone-100 text-stone-600 hover:bg-stone-200'
-                                }`}>
-                                Tidslinje
-                            </button>
-                            
-                            {genealogy?.discursive_shifts?.source_overview && (
-                                <span className="text-[9px] mono text-stone-500">
-                                    {genealogy.discursive_shifts.source_overview.primary_count || 0} primære / {genealogy.discursive_shifts.source_overview.secondary_count || 0} sekundære
-                                </span>
-                            )}
                         </div>
-                    </header>
+                    </div>
 
-                    <main className={`flex-grow relative z-10 transition-all duration-500 ${selectedSources.length > 0 || showGenealogy ? 'mr-[520px]' : 'mr-0'}`} style={{ marginTop: '48px' }}>
-                        
-                        {isSynthesizing && (
-                            <div className="absolute inset-0 z-0 flex items-center justify-center pointer-events-none">
-                                <div className="w-[50vh] h-[50vh] rounded-full blur-[100px] bg-gradient-to-tr from-blue-400 to-cyan-200 opacity-20 animate-breathe"></div>
+                    {/* INFO-POPOVER */}
+                    {showInfoPopover && (
+                        <>
+                            <div className="fixed inset-0 z-[99]" onClick={() => setShowInfoPopover(false)} />
+                            <div className="fixed z-[100]" style={{ top: '42px', right: '16px', width: '320px' }}>
+                                <div className="bg-white/95 backdrop-blur-lg rounded-lg p-4" style={{ border: '0.5px solid #d6d3d1', boxShadow: '0 4px 16px rgba(0,0,0,0.04)' }}>
+                                    <div className="flex justify-between items-center mb-3">
+                                        <span className="mono text-[9px] font-bold tracking-[0.15em] text-stone-700">GENEALOGISK APPARAT</span>
+                                        <span className="mono text-[8px] text-stone-400">v.10.16</span>
+                                    </div>
+                                    <p className="serif italic text-[11px] leading-relaxed text-stone-700 mb-3">
+                                        Hvad sker der, når en sprogmodel trænes på Kay Fiskers egne tekster og stilles til regnskab for modernismens ambitioner og blinde punkter? Gennem et eksperiment med syntetisk vidensproduktion undersøger dette essay, hvordan en digital rekonstruktion af Fiskers stemme ikke blot aktiverer arkivets viden, men også afslører dets tavsheder, skævheder og magtstrukturer.
+                                    </p>
+                                    <div style={{ height: '0.5px' }} className="bg-stone-200 my-3" />
+                                    <div className="space-y-2">
+                                        <span
+                                            onClick={() => { setShowAboutModal(true); setShowInfoPopover(false); }}
+                                            className="mono text-[10px] text-stone-700 hover:text-stone-900 cursor-pointer block transition-colors">
+                                            læs mere om projektet →
+                                        </span>
+                                        <a href="https://bygningskunstogkultur.dk/nr-11-2026/fisker-arkivet-og-maskinen"
+                                            target="_blank" rel="noopener noreferrer"
+                                            className="mono text-[10px] text-stone-700 hover:text-stone-900 flex items-center gap-1 transition-colors">
+                                            artiklen i magasinet <LucideIcon name="external-link" size={9} className="text-stone-400" />
+                                        </a>
+                                    </div>
+                                </div>
+                            </div>
+                        </>
+                    )}
+
+                    {/* TITEL NEDERST-VENSTRE (right of sidebar) */}
+                    <a href="https://bygningskunstogkultur.dk/nr-11-2026/fisker-arkivet-og-maskinen"
+                        target="_blank" rel="noopener noreferrer"
+                        className="fixed z-[90] flex items-center gap-1.5 group" style={{ bottom: '16px', left: '16px', height: '18px' }}>
+                        <span className="serif italic text-[12px] text-stone-700 leading-none group-hover:text-stone-900 transition-colors">Fisker, arkivet og maskinen</span>
+                        <LucideIcon name="external-link" size={9} className="text-stone-400 group-hover:text-stone-600 transition-colors" />
+                    </a>
+
+                    {/* STATE-INDIKATOR NEDERST-HØJRE */}
+                    <div className="fixed z-[90] flex items-center" style={{ bottom: '16px', right: '16px', height: '18px' }}>
+                        <span className={`mono text-[9px] tracking-[0.15em] leading-none ${isSynthesizing ? 'text-sky-500 animate-pulse' : 'text-stone-400'}`}>
+                            {discursiveState.toLowerCase()}
+                        </span>
+                    </div>
+
+                    {/* LEFT SIDEBAR — source list */}
+                    {activeStrata.length > 0 && (
+                        <div className={isMobile ? "fixed left-0 right-0 z-30" : "fixed top-0 left-0 z-30 h-screen flex flex-col"} style={isMobile ? { top: '52px' } : { width: `${SIDEBAR_WIDTH}px`, borderRight: '0.5px solid rgba(214,211,209,0.5)' }}>
+                            <div className="flex justify-between items-center" style={{ padding: '12px 14px' }}>
+                                <span className="mono text-[8px] text-stone-400 tracking-[0.15em] uppercase">kilder</span>
+                                <span className="mono text-[8px] text-stone-300">{activeStrata.length}</span>
+                            </div>
+                            <div className={isMobile ? "overflow-x-auto" : "flex-1 overflow-y-auto"} style={{ padding: '0 12px 12px 12px', scrollbarWidth: 'none' }}>
+                                <div className={isMobile ? "flex gap-2 w-max" : "flex flex-col gap-1"}>
+                                    {sidebarSources.map(s => {
+                                        const isSelected = selectedSources.find(ss => ss.id === s.id);
+                                        const isOnCanvas = s.onCanvas;
+                                        const attribution = genealogy?.source_attributions?.find(a => a.source_ref === s.ref);
+                                        const hasAttribution = attribution && attribution.segments && attribution.segments.length > 0;
+                                        return (
+                                            <div key={s.id}
+                                                onMouseDown={(e) => handleMouseDown(e, s.id)}
+                                                onClick={() => handleNodeClick(s)}
+                                                onMouseEnter={() => setHoveredSource(s.id)}
+                                                onMouseLeave={() => setHoveredSource(null)}
+                                                className={`border-l-2 border border-white/30 cursor-grab transition-all duration-200 ${
+                                                    isOnCanvas
+                                                        ? 'opacity-40 border-dashed bg-transparent'
+                                                        : isSelected
+                                                        ? 'bg-white/95 shadow-md border-stone-300'
+                                                        : hoveredSource === s.id
+                                                        ? 'bg-white/95 shadow-sm'
+                                                        : 'bg-white/70'
+                                                }`}
+                                                style={{ borderLeftColor: s.color, padding: isMobile ? '8px 10px' : '5px 8px', width: isMobile ? '170px' : undefined }}>
+                                                <div className="flex justify-between items-center" style={{ gap: 4 }}>
+                                                    <span className="text-[8px] mono font-medium text-stone-400 tracking-wider truncate">
+                                                        {(s.year || '?')} · {(s.type || '').toLowerCase()}
+                                                        {isOnCanvas ? ' · på lærred' : ''}
+                                                    </span>
+                                                    {hasAttribution && <div className="w-1 h-1 rounded-full bg-sky-500 flex-shrink-0"></div>}
+                                                </div>
+                                                {s.title && (
+                                                    <div className={`serif italic text-[10px] mt-0.5 leading-snug ${isOnCanvas ? 'text-stone-400' : 'text-stone-700'}`} style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                                        {s.title}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* CANVAS LAYER — fixed to viewport, sized to canvasBounds */}
+                    <div className="fixed pointer-events-none z-10" style={{
+                        left: canvasBounds.left, top: canvasBounds.top,
+                        width: canvasBounds.w, height: canvasBounds.h,
+                        transition: 'left 0.4s ease-out, top 0.4s ease-out, width 0.4s ease-out, height 0.4s ease-out'
+                    }}>
+                        {(isSynthesizing || isVoicePlaying) && (
+                            <div className="absolute inset-0 z-0 flex items-center justify-center">
+                                <div
+                                    className={`w-[50vh] h-[50vh] rounded-full blur-[100px] bg-gradient-to-tr from-blue-400 to-cyan-200 ${isSynthesizing ? 'animate-breathe' : ''}`}
+                                    style={isVoicePlaying ? {
+                                        opacity: 0.12 + voiceAmplitude * 0.55,
+                                        transform: `scale(${0.9 + voiceAmplitude * 0.35})`,
+                                        transition: 'opacity 0.08s ease-out, transform 0.12s ease-out'
+                                    } : { opacity: 0.2 }}
+                                />
                             </div>
                         )}
 
-                        <div className="absolute inset-0 z-0 pointer-events-none">
-                            {activeStrata.map((s, i) => ( 
-                                <div key={`glow-${i}`} className="absolute rounded-full animate-glow blur-[80px]" 
-                                    style={{ 
-                                        left: `${s.pos.x}%`, top: `${s.pos.y}%`, 
-                                        width: '40%', height: '40%', 
-                                        background: `radial-gradient(circle, ${s.color} 0%, transparent 80%)`, 
-                                        transform: 'translate(-50%, -50%)', 
-                                        animationDelay: `${i * 2}s`, 
-                                        opacity: 0.3 
-                                    }} 
-                                /> 
+                        <div className="absolute inset-0 z-0">
+                            {canvasNodes.map((s, i) => s.canvasPos && (
+                                <div key={`glow-${i}`} className="absolute rounded-full animate-glow blur-[80px]"
+                                    style={{
+                                        left: `${s.canvasPos.xPercent * 100}%`, top: `${s.canvasPos.yPercent * 100}%`,
+                                        width: '300px', height: '300px',
+                                        background: `radial-gradient(circle, ${s.color} 0%, transparent 80%)`,
+                                        transform: 'translate(-50%, -50%)',
+                                        animationDelay: `${i * 2}s`,
+                                        opacity: 0.15,
+                                        transition: 'left 0.4s ease-out, top 0.4s ease-out'
+                                    }}
+                                />
                             ))}
                         </div>
+                    </div>
 
-                        <svg className="absolute inset-0 w-full h-full pointer-events-none z-5" 
-                            style={{ filter: showGenealogy ? 'none' : 'blur(2px) opacity(0.3)' }}>
-                            {renderTimeline()}
-                            {renderThematicConnections()}
-                            {renderConceptConnections()}
-                        </svg>
-
-                        <svg className="absolute inset-0 w-full h-full pointer-events-none z-10">
-                            {visualNodes.map((v, i) => ( 
-                                <path key={`vis-link-${i}`} 
-                                    d={`M ${viewport.w / 2} ${viewport.h - 140} Q ${v.pos.x * viewport.w / 100} ${viewport.h - 50} ${v.pos.x * viewport.w / 100} ${v.pos.y * viewport.h / 100}`}
-                                    stroke="#3b82f6" strokeWidth="1.5" fill="none" 
-                                    className="visual-line opacity-50" 
-                                /> 
-                            ))}
-                            
-                            {selectedSources.length > 1 && selectedSources.map((s, i) => {
-                                const next = selectedSources[i + 1];
-                                if (!next) return null;
-                                return <line key={`link-${i}`} x1={`${s.pos.x}%`} y1={`${s.pos.y}%`} x2={`${next.pos.x}%`} y2={`${next.pos.y}%`} stroke="#0ea5e9" strokeWidth="2" opacity="0.5" />;
-                            })}
-
-                            {activeStrata.map((s, i) => (hoveredSource === s.id || selectedSources.find(ss => ss.id === s.id)) && ( 
-                                <path key={`path-${i}`} 
-                                    d={`M ${viewport.w / 2} ${viewport.h - 140} C ${viewport.w / 2} ${viewport.h / 2}, ${s.pos.x * viewport.w / 100} ${viewport.h / 2}, ${s.pos.x * viewport.w / 100} ${s.pos.y * viewport.h / 100}`} 
-                                    stroke={s.color} strokeWidth="1" fill="none" 
-                                    strokeDasharray="4,2" className="animate-in fade-in duration-700 opacity-40" 
-                                /> 
-                            ))}
-                        </svg>
-
-                        <div className="absolute inset-0 z-20 pointer-events-none">
-                            {activeStrata.map((s, i) => {
-                                const isSelected = selectedSources.find(ss => ss.id === s.id);
-                                const isDragging = draggedNode === s.id;
-                                
-                                const isInGenealogy = showGenealogy && (
-                                    (selectedConcept && genealogy?.concept_genealogies?.[selectedConcept]?.occurrences?.some(
-                                        occ => occ.source_id === s.id
-                                    )) ||
-                                    (selectedConcept && genealogy?.discursive_shifts?.thematic_shifts?.find(t => t.term === selectedConcept)?.occurrences?.some(
-                                        occ => occ.source === s.ref
-                                    ))
-                                );
-                                
-                                const isDimmed = (selectedSources.length > 0 && !isSelected) || (showGenealogy && selectedConcept && !isInGenealogy && !isSelected);
-                                const attribution = genealogy?.source_attributions?.find(a => a.source_ref === s.ref);
-                                const hasAttribution = attribution && attribution.segments && attribution.segments.length > 0;
-                                
-                                const displayText = s.excerpt || s.text;
-                                const textLength = isSelected ? 900 : (hoveredSource === s.id ? 250 : 110);
-
-                                return (
-                                    <div key={s.id} 
-                                        onMouseDown={(e) => handleMouseDown(e, s.id)}
-                                        onClick={() => toggleSource(s)}
-                                        onMouseEnter={() => setHoveredSource(s.id)}
-                                        onMouseLeave={() => setHoveredSource(null)}
-                                        className={`source-node absolute p-6 w-[290px] pointer-events-auto bg-white/40 backdrop-blur-xl border-l-4 border border-white/30 ${
-                                            isDragging ? 'dragging' : ''
-                                        } ${isDimmed ? 'opacity-30 blur-[1px]' : 'opacity-100'} ${isSelected || isInGenealogy ? 'active' : 'shadow-sm'} ${researchMode ? 'research-border' : ''}`} 
-                                        style={{ 
-                                            left: `${s.pos.x}%`, top: `${s.pos.y}%`, 
-                                            transform: 'translate(-50%, -50%)', 
-                                            borderColor: (hoveredSource === s.id || isSelected || isInGenealogy) ? s.color : 'rgba(0,0,0,0.05)',
-                                            cursor: isDragging ? 'grabbing' : 'move',
-                                            boxShadow: isInGenealogy && !isSelected ? '0 8px 25px rgba(14, 165, 233, 0.3)' : undefined
-                                        }}>
-                                        <div className="flex justify-between items-center mb-3">
-                                            <span className="text-[10px] mono font-medium uppercase tracking-wider" style={{ color: s.color }}>
-                                                {s.type}
-                                            </span>
-                                            <div className="flex items-center gap-2">
-                                                {/* v10.16: Vis scores i forskermodus */}
-                                                {researchMode && s.score && (
-                                                    <span className="text-[8px] mono text-sky-500" title="Pinecone score">
-                                                        P:{s.score?.toFixed(3)}
-                                                    </span>
-                                                )}
-                                                {researchMode && s.rerank_score && (
-                                                    <span className="text-[8px] mono text-amber-500" title="Rerank score">
-                                                        R:{s.rerank_score?.toFixed(3)}
-                                                    </span>
-                                                )}
-                                                {hasAttribution && <div className="w-2 h-2 rounded-full bg-sky-500" title="Brugt i svar"></div>}
-                                                {isSelected && <LucideIcon name="check-circle" size={14} className="text-green-600" />}
-                                                <span className="text-[10px] mono text-gray-400">#{s.year || '?'}</span>
-                                            </div>
-                                        </div>
-                                        {s.title && (
-                                            <div className="text-[10px] font-medium text-stone-600 mb-2 truncate" title={s.title}>
-                                                {s.title}
-                                            </div>
-                                        )}
-                                        <p className={`serif italic transition-all duration-500 leading-relaxed ${
-                                            hoveredSource === s.id || isSelected ? 'text-[15px] text-black' : 'text-[13px] text-gray-600'
-                                        }`}>
-                                            "{displayText.substring(0, textLength)}{displayText.length > textLength ? '...' : ''}"
-                                        </p>
-                                        {s.excerpt_relevance && s.excerpt_relevance > 0.5 && !isSelected && (
-                                            <div className="mt-3 text-[9px] mono text-sky-600 opacity-60" title={s.excerpt_explanation}>
-                                                ↗ {Math.round(s.excerpt_relevance * 100)}%
-                                            </div>
-                                        )}
+                    {/* ATTRIBUTION TOOLTIP */}
+                    {attrTooltip && (() => {
+                        const a = attrTooltip.attribution;
+                        const meta = a.best_matching_source || {};
+                        const sim = Math.round((a.similarity || 0) * 100);
+                        return (
+                            <div className="fixed z-[110] pointer-events-none"
+                                style={{ left: attrTooltip.x, top: attrTooltip.y - 12, transform: 'translate(-50%, -100%)' }}>
+                                <div className="bg-white/95 backdrop-blur-md rounded-md shadow-lg" style={{ border: '0.5px solid #e7e5e4', padding: '10px 12px', maxWidth: '220px' }}>
+                                    <div className="mono text-[8px] uppercase tracking-wider text-stone-500 mb-1">
+                                        {(meta.type || 'KILDE').toLowerCase()} · {meta.year || '?'}
                                     </div>
-                                );
-                            })}
-                        </div>
-
-                        <div className="absolute inset-0 z-30 pointer-events-none">
-                            {visualNodes.map((v) => (
-                                <div key={v.id} 
-                                    onClick={() => setExpandedVisual(v)} 
-                                    className="visual-node absolute w-40 h-32 pointer-events-auto cursor-zoom-in hover:scale-110 transition-all duration-500 bg-white" 
-                                    style={{ left: `${v.pos.x}%`, top: `${v.pos.y}%` }}>
-                                    <img src={v.url} className="w-full h-full object-cover" alt={v.keyword} />
-                                    <div className="absolute bottom-0 left-0 right-0 bg-black/50 text-white text-[10px] p-1.5 mono backdrop-blur-sm">{v.keyword}</div>
+                                    {meta.title && (
+                                        <div className="text-[10px] font-medium text-stone-700 mb-1 truncate">{meta.title}</div>
+                                    )}
+                                    {a.matching_segment && (
+                                        <p className="serif italic text-[10px] text-stone-600 leading-snug mb-1.5">
+                                            "{a.matching_segment.length > 140 ? a.matching_segment.slice(0, 140) + '…' : a.matching_segment}"
+                                        </p>
+                                    )}
+                                    <div className="mono text-[8px] flex justify-between" style={{ color: 'rgba(135,167,196,0.9)' }}>
+                                        <span>match {sim}%</span>
+                                        <span className="text-stone-400">åbn kilde →</span>
+                                    </div>
                                 </div>
-                            ))}
-                        </div>
-                    </main>
+                            </div>
+                        );
+                    })()}
+
+                    {/* SVG OVERLAYS — viewport-fixed, hit-test off, lines use viewport pixels */}
+                    <svg className="hidden md:block fixed inset-0 w-screen h-screen pointer-events-none z-15">
+                        {renderConceptConnections()}
+                        {renderThematicConnections()}
+                        {/* Transient attribution-pulse lines */}
+                        {pulseLines.map(p => (
+                            <g key={p.id} className="attr-pulse">
+                                <line x1={p.from.x} y1={p.from.y} x2={p.to.x} y2={p.to.y}
+                                    stroke="rgba(135,167,196,0.85)" strokeWidth="1.5" strokeDasharray="6,4" />
+                                <circle cx={p.to.x} cy={p.to.y} r="4" fill="rgba(135,167,196,0.6)" />
+                            </g>
+                        ))}
+                        {/* Proximity lines between canvas nodes (emergent, only when no concept selected) */}
+                        {!selectedConcept && canvasNodes.map((a, i) => {
+                            const ca = getNodeCenter(a);
+                            if (!ca) return null;
+                            return canvasNodes.slice(i + 1).map((b, j) => {
+                                const cb = getNodeCenter(b);
+                                if (!cb) return null;
+                                const dx = ca.x - cb.x, dy = ca.y - cb.y;
+                                const dist = Math.sqrt(dx*dx + dy*dy);
+                                if (dist > 200) return null;
+                                return (
+                                    <g key={`prox-${i}-${j}`}>
+                                        <line x1={ca.x} y1={ca.y} x2={cb.x} y2={cb.y}
+                                            stroke="#0ea5e9" strokeWidth="1" strokeDasharray="4,4" opacity="0.35" />
+                                        <circle cx={(ca.x + cb.x) / 2} cy={(ca.y + cb.y) / 2} r="2" fill="#0ea5e9" opacity="0.5" />
+                                    </g>
+                                );
+                            });
+                        })}
+                    </svg>
+
+                    {/* CANVAS NODES — viewport-fixed, positioned via canvasBounds + percent */}
+                    <div className="hidden md:block fixed pointer-events-none z-20" style={{
+                        left: canvasBounds.left, top: canvasBounds.top,
+                        width: canvasBounds.w, height: canvasBounds.h
+                    }}>
+                        {canvasNodes.map(s => {
+                            const isSelected = selectedSources.find(ss => ss.id === s.id);
+                            const isDragging = draggedNode === s.id;
+                            const isDimmed = selectedSources.length > 0 && !isSelected;
+                            const attribution = genealogy?.source_attributions?.find(a => a.source_ref === s.ref);
+                            const hasAttribution = attribution && attribution.segments && attribution.segments.length > 0;
+                            const displayText = s.excerpt || s.text;
+                            const isHovered = hoveredSource === s.id;
+                            const textLength = isSelected ? 900 : (isHovered ? 320 : 140);
+                            return (
+                                <div key={s.id}
+                                    onMouseDown={(e) => handleMouseDown(e, s.id)}
+                                    onClick={() => handleNodeClick(s)}
+                                    onMouseEnter={() => setHoveredSource(s.id)}
+                                    onMouseLeave={() => setHoveredSource(null)}
+                                    className={`absolute pointer-events-auto bg-white/95 backdrop-blur-xl border-l-[3px] border border-stone-200 ${
+                                        isDimmed ? 'opacity-30' : 'opacity-100'
+                                    } ${isSelected ? 'border-stone-700 shadow-xl' : ''} ${researchMode ? 'research-border' : ''} ${!isDragging ? 'animate-card-breathe' : ''}`}
+                                    style={{
+                                        left: `${(s.canvasPos?.xPercent ?? 0.5) * 100}%`,
+                                        top: `${(s.canvasPos?.yPercent ?? 0.5) * 100}%`,
+                                        width: `${CARD_W}px`,
+                                        borderLeftColor: s.color,
+                                        cursor: isDragging ? 'grabbing' : 'grab',
+                                        padding: '12px 14px',
+                                        zIndex: isHovered || isSelected ? 5 : 1,
+                                        boxShadow: isDragging
+                                            ? '0 20px 40px rgba(0,0,0,0.15)'
+                                            : isHovered || isSelected
+                                                ? `0 14px 36px rgba(0,0,0,0.10), 0 0 24px ${s.color}33`
+                                                : '0 6px 20px rgba(0,0,0,0.07)',
+                                        ...(isDragging
+                                            ? { transform: 'scale(1.05)' }
+                                            : isHovered
+                                                ? { transform: 'translateY(-2px) scale(1.02)' }
+                                                : {}),
+                                        animationDelay: `${(parseInt(s.year, 10) || 0) % 7}s`,
+                                        transition: isDragging
+                                            ? 'none'
+                                            : 'left 0.4s ease-out, top 0.4s ease-out, box-shadow 0.3s ease-out, transform 0.3s ease-out'
+                                    }}>
+                                    <button
+                                        onClick={(e) => handleReturnToSidebar(e, s)}
+                                        className="absolute -top-2 -right-2 w-[16px] h-[16px] rounded-full bg-white flex items-center justify-center text-stone-400 hover:text-stone-700 text-[10px] leading-none z-10"
+                                        style={{ border: '0.5px solid #d6d3d1' }}
+                                        title="Sæt tilbage i sidebar">
+                                        ×
+                                    </button>
+                                    <div className="flex justify-between items-center mb-1.5">
+                                        <span className="text-[9px] mono font-medium uppercase tracking-wider" style={{ color: s.color }}>
+                                            {s.type}{s.year ? ` · ${s.year}` : ''}
+                                        </span>
+                                        {hasAttribution && <div className="w-1.5 h-1.5 rounded-full bg-sky-500"></div>}
+                                    </div>
+                                    {s.title && (
+                                        <div className="text-[11px] font-medium text-stone-700 mb-1 truncate">{s.title}</div>
+                                    )}
+                                    <p className="serif italic text-[11px] text-gray-600 leading-relaxed">
+                                        "{displayText.substring(0, textLength)}{displayText.length > textLength ? '...' : ''}"
+                                    </p>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* VISUAL NODES — keep absolute on the page (use canvasBounds) */}
+                    <div className="hidden md:block fixed pointer-events-none z-25" style={{
+                        left: canvasBounds.left, top: canvasBounds.top,
+                        width: canvasBounds.w, height: canvasBounds.h
+                    }}>
+                        {visualNodes.map((v) => (
+                            <div key={v.id}
+                                onClick={() => setExpandedVisual(v)}
+                                className="visual-node absolute w-40 h-32 pointer-events-auto cursor-zoom-in hover:scale-110 transition-all duration-500 bg-white"
+                                style={{ left: `${v.pos.x}%`, top: `${v.pos.y}%` }}>
+                                <img src={v.url} className="w-full h-full object-cover" alt={v.keyword} />
+                                <div className="absolute bottom-0 left-0 right-0 bg-black/50 text-white text-[10px] p-1.5 mono backdrop-blur-sm">{v.keyword}</div>
+                            </div>
+                        ))}
+                    </div>
+
 
                     {expandedVisual && (
                         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-white/80 backdrop-blur-md animate-in fade-in duration-300" 
@@ -1173,7 +1460,7 @@
                     )}
 
                     {(selectedSources.length > 0 || showGenealogy) && (
-                        <aside className="fixed right-0 top-12 bottom-0 w-[520px] bg-white/70 backdrop-blur-xl border-l border-white/40 z-40 overflow-y-auto flex flex-col shadow-2xl">
+                        <aside className={`fixed right-0 bottom-0 backdrop-blur-xl overflow-y-auto flex flex-col shadow-xl ${isMobile ? 'top-0 z-[95]' : 'top-12 z-40'}`} style={{ width: isMobile ? '100%' : `${RIGHT_PANEL_WIDTH}px`, background: isMobile ? 'rgba(255,255,255,0.97)' : 'rgba(255,255,255,0.3)', borderLeft: '0.5px solid rgba(214,211,209,0.4)' }}>
                             <header className="p-6 border-b border-white/40 sticky top-0 z-10 backdrop-blur-xl bg-white/80">
                                 <div className="flex justify-between items-center mb-3">
                                     <div>
@@ -1186,9 +1473,9 @@
                                             </p>
                                         )}
                                     </div>
-                                    <button onClick={() => { closeSidebar(); setShowGenealogy(false); }} 
-                                        className="w-9 h-9 rounded-full hover:bg-stone-200 flex items-center justify-center">
-                                        <LucideIcon name="x" size={17} />
+                                    <button onClick={() => { closeSidebar(); setShowGenealogy(false); }} aria-label="Luk"
+                                        className="w-9 h-9 rounded-full hover:bg-stone-200 flex items-center justify-center text-[20px] leading-none text-stone-600">
+                                        ×
                                     </button>
                                 </div>
                                 
@@ -1197,26 +1484,26 @@
                                     <div className="flex gap-2 mt-3 flex-wrap">
                                         <button 
                                             onClick={() => setShowAnalyticsPanel(false)}
-                                            className={`px-3 py-1.5 rounded text-[10px] mono ${!showAnalyticsPanel ? 'bg-amber-500 text-white' : 'bg-stone-100'}`}>
+                                            className={`px-3 py-1.5 rounded text-[10px] mono ${!showAnalyticsPanel ? 'bg-sky-600 text-white' : 'bg-stone-100'}`}>
                                             Kilder
                                         </button>
                                         {searchLog && (
                                             <button 
                                                 onClick={() => setShowAnalyticsPanel('search')}
-                                                className={`px-3 py-1.5 rounded text-[10px] mono ${showAnalyticsPanel === 'search' ? 'bg-amber-500 text-white' : 'bg-stone-100'}`}>
+                                                className={`px-3 py-1.5 rounded text-[10px] mono ${showAnalyticsPanel === 'search' ? 'bg-sky-600 text-white' : 'bg-stone-100'}`}>
                                                 Søkelogg
                                             </button>
                                         )}
                                         {responseComposition && (
                                             <button 
                                                 onClick={() => setShowAnalyticsPanel('composition')}
-                                                className={`px-3 py-1.5 rounded text-[10px] mono ${showAnalyticsPanel === 'composition' ? 'bg-amber-500 text-white' : 'bg-stone-100'}`}>
+                                                className={`px-3 py-1.5 rounded text-[10px] mono ${showAnalyticsPanel === 'composition' ? 'bg-sky-600 text-white' : 'bg-stone-100'}`}>
                                                 Komposisjon
                                             </button>
                                         )}
                                         <button 
                                             onClick={() => { fetchSourceAnalytics(); setShowAnalyticsPanel('stats'); }}
-                                            className={`px-3 py-1.5 rounded text-[10px] mono ${showAnalyticsPanel === 'stats' ? 'bg-amber-500 text-white' : 'bg-stone-100'}`}>
+                                            className={`px-3 py-1.5 rounded text-[10px] mono ${showAnalyticsPanel === 'stats' ? 'bg-sky-600 text-white' : 'bg-stone-100'}`}>
                                             Statistikk
                                         </button>
                                     </div>
@@ -1271,9 +1558,9 @@
                                                 </div>
                                                 {attr && (
                                                     <span className={`text-[9px] mono px-2 py-1 rounded ${
-                                                        attr.confidence === 'high' ? 'bg-emerald-100 text-emerald-700' :
+                                                        attr.confidence === 'high' ? 'bg-sky-100 text-sky-700' :
                                                         attr.confidence === 'medium' ? 'bg-sky-100 text-sky-700' :
-                                                        'bg-amber-100 text-amber-700'
+                                                        'bg-stone-100 text-stone-600'
                                                     }`}>
                                                         {attr.epistemic_level}
                                                     </span>
@@ -1327,8 +1614,8 @@
                                             
                                             {/* v10.16: Segment-analyse i forskermodus */}
                                             {researchMode && s.segment_analysis?.statistics && (
-                                                <div className="bg-amber-50 p-4 rounded border border-amber-200 mt-4">
-                                                    <div className="text-[10px] mono font-bold text-amber-800 mb-2">SEGMENT-ANALYSE:</div>
+                                                <div className="bg-stone-50 p-4 rounded border border-stone-200 mt-4">
+                                                    <div className="text-[10px] mono font-bold text-stone-700 mb-2">SEGMENT-ANALYSE:</div>
                                                     <div className="grid grid-cols-2 gap-2 text-[9px] mono mb-3">
                                                         <div>Analyserte: {s.segment_analysis.statistics.total_segments_analyzed}</div>
                                                         <div>Max sim: {((s.segment_analysis.statistics.max_similarity || 0) * 100).toFixed(1)}%</div>
@@ -1337,7 +1624,7 @@
                                                         <div key={idx} className="bg-white p-2 rounded mb-2 text-[10px]">
                                                             <div className="flex justify-between mb-1">
                                                                 <span className={`px-1.5 py-0.5 rounded text-[8px] ${
-                                                                    seg.contribution_level === 'DIREKTE' ? 'bg-emerald-200 text-emerald-800' :
+                                                                    seg.contribution_level === 'DIREKTE' ? 'bg-sky-200 text-sky-800' :
                                                                     seg.contribution_level === 'HØY' ? 'bg-sky-200 text-sky-800' :
                                                                     'bg-stone-200 text-stone-600'
                                                                 }`}>{seg.contribution_level}</span>
@@ -1363,30 +1650,28 @@
                                     <>
                                         {genealogy.discursive_shifts?.timeline?.length > 0 && (
                                             <div className="space-y-4">
-                                                <h3 className="text-[12px] font-bold text-stone-800 mb-4 flex items-center gap-2">
-                                                    <div className="w-1 h-4 bg-stone-700"></div>
+                                                <h3 className="text-[12px] font-medium text-stone-700 mb-4">
                                                     Kilder over tid
                                                 </h3>
-                                                
+
                                                 <div className="relative pl-8">
-                                                    <div className="absolute left-3 top-0 bottom-0 w-0.5 bg-stone-300"></div>
-                                                    
+                                                    <div className="absolute left-3 top-0 bottom-0" style={{ width: '0.5px', background: 'rgba(135,167,196,0.4)' }}></div>
+
                                                     {genealogy.discursive_shifts.timeline.map((item, i) => {
                                                         const isPrimary = item.type === 'PRIMÆR';
                                                         return (
                                                             <div key={i} className="relative mb-4 last:mb-0">
-                                                                <div className={`absolute -left-5 top-2 w-3 h-3 rounded-full border-2 border-white ${
-                                                                    isPrimary ? 'bg-sky-600' : 'bg-stone-400'
-                                                                } shadow-sm`}></div>
-                                                                
-                                                                <div className="bg-white/60 backdrop-blur-md p-3 rounded-sm border border-stone-200/40 shadow-sm">
+                                                                <div className="absolute -left-5 top-2 w-2.5 h-2.5 rounded-full border border-white" style={{
+                                                                    background: isPrimary ? 'rgba(135,167,196,0.7)' : 'rgba(168,162,158,0.5)',
+                                                                    boxShadow: isPrimary ? '0 0 6px rgba(135,167,196,0.5)' : 'none'
+                                                                }}></div>
+
+                                                                <div className="bg-white/50 backdrop-blur-md p-3 rounded-sm border border-stone-200/40 shadow-sm">
                                                                     <div className="flex items-center gap-3 mb-1">
-                                                                        <span className="text-[12px] font-bold text-stone-900 mono">
+                                                                        <span className="text-[11px] mono" style={{ color: 'rgba(135,167,196,0.9)' }}>
                                                                             {item.year}
                                                                         </span>
-                                                                        <span className={`text-[9px] px-2 py-0.5 rounded-full ${
-                                                                            isPrimary ? 'bg-sky-100 text-sky-700' : 'bg-stone-100 text-stone-600'
-                                                                        }`}>
+                                                                        <span className="text-[9px] mono uppercase tracking-wider text-stone-500">
                                                                             {item.type}
                                                                         </span>
                                                                     </div>
@@ -1408,20 +1693,19 @@
                                                 
                                                 return (
                                                     <div className="space-y-4">
-                                                        <h3 className="text-[12px] font-bold text-stone-800 mb-4 flex items-center gap-2">
-                                                            <div className="w-1 h-4 bg-emerald-600"></div>
+                                                        <h3 className="text-[12px] font-medium text-stone-700 mb-4 flex items-center gap-2">
                                                             <span className="serif italic">"{selectedConcept}"</span> over tid
                                                         </h3>
-                                                        
+
                                                         <div className="relative pl-8">
-                                                            <div className="absolute left-3 top-0 bottom-0 w-0.5 bg-emerald-200"></div>
-                                                            
+                                                            <div className="absolute left-3 top-0 bottom-0" style={{ width: '0.5px', background: 'rgba(135,167,196,0.4)' }}></div>
+
                                                             {thematic.occurrences.map((occ, i) => (
                                                                 <div key={i} className="relative mb-4 last:mb-0">
-                                                                    <div className="absolute -left-5 top-2 w-3 h-3 rounded-full border-2 border-white bg-emerald-500 shadow-sm"></div>
-                                                                    
-                                                                    <div className="bg-white/60 backdrop-blur-md p-3 rounded-sm border border-emerald-200/40 shadow-sm">
-                                                                        <div className="text-[11px] font-bold text-emerald-900 mono mb-1">
+                                                                    <div className="absolute -left-5 top-2 w-2.5 h-2.5 rounded-full border border-white" style={{ background: 'rgba(135,167,196,0.7)', boxShadow: '0 0 6px rgba(135,167,196,0.5)' }}></div>
+
+                                                                    <div className="bg-white/50 backdrop-blur-md p-3 rounded-sm border border-stone-200/40 shadow-sm">
+                                                                        <div className="text-[11px] mono mb-1" style={{ color: 'rgba(135,167,196,0.9)' }}>
                                                                             {occ.year}
                                                                         </div>
                                                                         <p className="text-[12px] serif italic text-stone-700 leading-relaxed">
@@ -1441,20 +1725,19 @@
                                         
                                         {selectedConcept && genealogy.concept_genealogies?.[selectedConcept] && (
                                             <div className="space-y-4">
-                                                <h3 className="text-[12px] font-bold text-stone-800 mb-4 flex items-center gap-2">
-                                                    <div className="w-1 h-4 bg-sky-600"></div>
+                                                <h3 className="text-[12px] font-medium text-stone-700 mb-4 flex items-center gap-2">
                                                     <span className="serif italic">"{selectedConcept}"</span> over tid
                                                 </h3>
-                                                
+
                                                 <div className="relative pl-8">
-                                                    <div className="absolute left-3 top-0 bottom-0 w-0.5 bg-sky-200"></div>
-                                                    
+                                                    <div className="absolute left-3 top-0 bottom-0" style={{ width: '0.5px', background: 'rgba(135,167,196,0.4)' }}></div>
+
                                                     {genealogy.concept_genealogies[selectedConcept].occurrences.map((occ, i) => (
                                                         <div key={i} className="relative mb-6 last:mb-0">
-                                                            <div className="absolute -left-5 top-2 w-4 h-4 rounded-full border-2 border-white bg-sky-600 shadow-md"></div>
-                                                            
-                                                            <div className="bg-white/60 backdrop-blur-md p-4 rounded-sm border border-sky-200/40 shadow-sm border-l-2">
-                                                                <div className="text-[12px] font-bold text-sky-900 mono mb-2">
+                                                            <div className="absolute -left-5 top-2 w-3 h-3 rounded-full border border-white" style={{ background: 'rgba(135,167,196,0.7)', boxShadow: '0 0 6px rgba(135,167,196,0.5)' }}></div>
+
+                                                            <div className="bg-white/50 backdrop-blur-md p-4 rounded-sm border border-stone-200/40 shadow-sm border-l">
+                                                                <div className="text-[12px] mono mb-2" style={{ color: 'rgba(135,167,196,0.9)' }}>
                                                                     {occ.year}
                                                                 </div>
                                                                 <div className="text-[10px] text-stone-500 mono mb-2">
@@ -1467,10 +1750,10 @@
                                                         </div>
                                                     ))}
                                                 </div>
-                                                
+
                                                 {genealogy.concept_genealogies[selectedConcept].semantic_drift?.length > 0 && (
-                                                    <div className="bg-white/60 backdrop-blur-md p-4 rounded-sm border border-sky-200/40 shadow-sm">
-                                                        <div className="text-[10px] font-bold text-sky-900 mono mb-3">
+                                                    <div className="bg-white/50 backdrop-blur-md p-4 rounded-sm border border-stone-200/40 shadow-sm">
+                                                        <div className="text-[10px] mono mb-3" style={{ color: 'rgba(135,167,196,0.9)' }}>
                                                             Semantisk bevægelse
                                                         </div>
                                                         <div className="space-y-2">
@@ -1479,14 +1762,10 @@
                                                                     <span className="text-[11px] mono text-stone-600">
                                                                         {drift.from_year} → {drift.to_year}
                                                                     </span>
-                                                                    <div className={`px-2 py-0.5 rounded-full text-[9px] font-bold ${
-                                                                        drift.interpretation === 'STABLE' ? 'bg-stone-100 text-stone-700' :
-                                                                        drift.interpretation === 'SHIFTING' ? 'bg-sky-100 text-sky-700' :
-                                                                        'bg-stone-800 text-white'
-                                                                    }`}>
+                                                                    <span className="text-[10px] mono" style={{ color: 'rgba(135,167,196,0.9)', textShadow: '0 0 6px rgba(135,167,196,0.4)' }}>
                                                                         {drift.interpretation === 'STABLE' ? 'Stabil' :
                                                                          drift.interpretation === 'SHIFTING' ? 'Ændring' : 'Radikalt'}
-                                                                    </div>
+                                                                    </span>
                                                                 </div>
                                                             ))}
                                                         </div>
@@ -1497,31 +1776,30 @@
                                         
                                         {genealogy.discursive_shifts?.source_overview && (
                                             <div className="space-y-3">
-                                                <h3 className="text-[12px] font-bold text-stone-800 mb-4 flex items-center gap-2">
-                                                    <div className="w-1 h-4 bg-blue-500"></div>
+                                                <h3 className="text-[12px] font-medium text-stone-700 mb-4">
                                                     Kildeoversigt
                                                 </h3>
-                                                
-                                                <div className="bg-white/60 backdrop-blur-md p-4 rounded-sm border border-white/40 shadow-sm space-y-3">
+
+                                                <div className="bg-white/50 backdrop-blur-md p-4 rounded-sm border border-stone-200/40 shadow-sm space-y-3">
                                                     <div className="grid grid-cols-2 gap-4 text-center">
-                                                        <div className="p-3 bg-sky-50 rounded">
-                                                            <div className="text-[24px] font-bold text-sky-700">
+                                                        <div className="p-3">
+                                                            <div className="text-[22px] font-light mono" style={{ color: 'rgba(135,167,196,0.9)', textShadow: '0 0 8px rgba(135,167,196,0.3)' }}>
                                                                 {genealogy.discursive_shifts.source_overview.primary_count || 0}
                                                             </div>
-                                                            <div className="text-[10px] mono text-sky-600">Primære kilder</div>
+                                                            <div className="text-[9px] mono uppercase tracking-wider text-stone-500 mt-1">Primære</div>
                                                         </div>
-                                                        <div className="p-3 bg-stone-50 rounded">
-                                                            <div className="text-[24px] font-bold text-stone-600">
+                                                        <div className="p-3">
+                                                            <div className="text-[22px] font-light mono text-stone-500">
                                                                 {genealogy.discursive_shifts.source_overview.secondary_count || 0}
                                                             </div>
-                                                            <div className="text-[10px] mono text-stone-500">Sekundære kilder</div>
+                                                            <div className="text-[9px] mono uppercase tracking-wider text-stone-400 mt-1">Sekundære</div>
                                                         </div>
                                                     </div>
-                                                    
+
                                                     {genealogy.discursive_shifts.source_overview.span && (
-                                                        <div className="pt-3 border-t border-stone-200 text-center">
-                                                            <div className="text-[10px] mono text-stone-500">Tidsrum</div>
-                                                            <div className="text-[14px] font-bold text-stone-800">
+                                                        <div className="pt-3 border-t border-stone-200/60 text-center">
+                                                            <div className="text-[9px] mono uppercase tracking-wider text-stone-400">Tidsrum</div>
+                                                            <div className="text-[13px] font-medium text-stone-700 mt-1">
                                                                 {genealogy.discursive_shifts.source_overview.span}
                                                             </div>
                                                         </div>
@@ -1530,88 +1808,56 @@
                                             </div>
                                         )}
 
-                                        {genealogy.power_knowledge && (
+                                        {genealogy.power_knowledge && (() => {
+                                            const total = genealogy.power_knowledge.hierarchy.PRIMARY +
+                                                          genealogy.power_knowledge.hierarchy.QUOTES +
+                                                          genealogy.power_knowledge.hierarchy.SECONDARY;
+                                            const rows = [
+                                                { label: 'Primærkilder', count: genealogy.power_knowledge.hierarchy.PRIMARY, accent: true },
+                                                { label: 'Citater', count: genealogy.power_knowledge.hierarchy.QUOTES, accent: false },
+                                                { label: 'Sekundærkilder', count: genealogy.power_knowledge.hierarchy.SECONDARY, accent: false }
+                                            ];
+                                            return (
                                             <div className="space-y-3">
-                                                <h3 className="text-[12px] font-bold text-stone-800 mb-4 flex items-center gap-2">
-                                                    <div className="w-1 h-4 bg-blue-500"></div>
+                                                <h3 className="text-[12px] font-medium text-stone-700 mb-4">
                                                     Kildefordeling
                                                 </h3>
-                                                
-                                                <div className="bg-white/60 backdrop-blur-md p-4 rounded-sm border border-white/40 shadow-sm space-y-3">
-                                                    <div className="space-y-2">
-                                                        <div>
-                                                            <div className="flex justify-between items-center mb-1">
-                                                                <span className="text-[10px] mono text-stone-600">Primærkilder</span>
-                                                                <span className="text-[11px] font-bold text-blue-700 mono">
-                                                                    {genealogy.power_knowledge.hierarchy.PRIMARY}
-                                                                </span>
+
+                                                <div className="bg-white/50 backdrop-blur-md p-4 rounded-sm border border-stone-200/40 shadow-sm space-y-3">
+                                                    <div className="space-y-3">
+                                                        {rows.map((r, i) => (
+                                                            <div key={i}>
+                                                                <div className="flex justify-between items-center mb-1">
+                                                                    <span className="text-[10px] mono text-stone-500">{r.label}</span>
+                                                                    <span className="text-[11px] mono" style={{ color: r.accent ? 'rgba(135,167,196,0.9)' : 'rgba(120,113,108,0.7)' }}>
+                                                                        {r.count}
+                                                                    </span>
+                                                                </div>
+                                                                <div className="h-[2px] rounded-full overflow-hidden" style={{ background: 'rgba(214,211,209,0.4)' }}>
+                                                                    <div className="h-full" style={{
+                                                                        width: `${total > 0 ? (r.count / total) * 100 : 0}%`,
+                                                                        background: r.accent ? 'rgba(135,167,196,0.7)' : 'rgba(168,162,158,0.6)',
+                                                                        boxShadow: r.accent ? '0 0 6px rgba(135,167,196,0.4)' : 'none',
+                                                                        transition: 'width 0.6s ease-out'
+                                                                    }}></div>
+                                                                </div>
                                                             </div>
-                                                            <div className="h-2 bg-stone-200 rounded-full overflow-hidden">
-                                                                <div 
-                                                                    className="h-full bg-blue-500"
-                                                                    style={{ 
-                                                                        width: `${(genealogy.power_knowledge.hierarchy.PRIMARY / 
-                                                                            (genealogy.power_knowledge.hierarchy.PRIMARY + 
-                                                                             genealogy.power_knowledge.hierarchy.QUOTES + 
-                                                                             genealogy.power_knowledge.hierarchy.SECONDARY)) * 100}%` 
-                                                                    }}
-                                                                ></div>
-                                                            </div>
-                                                        </div>
-                                                        
-                                                        <div>
-                                                            <div className="flex justify-between items-center mb-1">
-                                                                <span className="text-[10px] mono text-stone-600">Citater</span>
-                                                                <span className="text-[11px] font-bold text-amber-700 mono">
-                                                                    {genealogy.power_knowledge.hierarchy.QUOTES}
-                                                                </span>
-                                                            </div>
-                                                            <div className="h-2 bg-stone-200 rounded-full overflow-hidden">
-                                                                <div 
-                                                                    className="h-full bg-amber-500"
-                                                                    style={{ 
-                                                                        width: `${(genealogy.power_knowledge.hierarchy.QUOTES / 
-                                                                            (genealogy.power_knowledge.hierarchy.PRIMARY + 
-                                                                             genealogy.power_knowledge.hierarchy.QUOTES + 
-                                                                             genealogy.power_knowledge.hierarchy.SECONDARY)) * 100}%` 
-                                                                    }}
-                                                                ></div>
-                                                            </div>
-                                                        </div>
-                                                        
-                                                        <div>
-                                                            <div className="flex justify-between items-center mb-1">
-                                                                <span className="text-[10px] mono text-stone-600">Sekundærkilder</span>
-                                                                <span className="text-[11px] font-bold text-stone-700 mono">
-                                                                    {genealogy.power_knowledge.hierarchy.SECONDARY}
-                                                                </span>
-                                                            </div>
-                                                            <div className="h-2 bg-stone-200 rounded-full overflow-hidden">
-                                                                <div 
-                                                                    className="h-full bg-stone-500"
-                                                                    style={{ 
-                                                                        width: `${(genealogy.power_knowledge.hierarchy.SECONDARY / 
-                                                                            (genealogy.power_knowledge.hierarchy.PRIMARY + 
-                                                                             genealogy.power_knowledge.hierarchy.QUOTES + 
-                                                                             genealogy.power_knowledge.hierarchy.SECONDARY)) * 100}%` 
-                                                                    }}
-                                                                ></div>
-                                                            </div>
-                                                        </div>
+                                                        ))}
                                                     </div>
-                                                    
-                                                    <div className="pt-3 mt-3 border-t border-stone-200">
-                                                        <div className="text-[10px] mono text-stone-500 mb-1">Kildegrundlag</div>
-                                                        <div className="text-[12px] font-medium text-stone-800">{genealogy.power_knowledge.dominant_discourse}</div>
+
+                                                    <div className="pt-3 mt-3 border-t border-stone-200/60">
+                                                        <div className="text-[9px] mono uppercase tracking-wider text-stone-400 mb-1">Kildegrundlag</div>
+                                                        <div className="text-[12px] font-medium text-stone-700">{genealogy.power_knowledge.dominant_discourse}</div>
                                                         {genealogy.power_knowledge.dominant_explanation && (
-                                                            <div className="text-[11px] text-stone-600 mt-1 italic">
+                                                            <div className="text-[11px] text-stone-500 mt-1 italic serif">
                                                                 {genealogy.power_knowledge.dominant_explanation}
                                                             </div>
                                                         )}
                                                     </div>
                                                 </div>
                                             </div>
-                                        )}
+                                            );
+                                        })()}
                                         
                                     </>
                                 )}
@@ -1619,8 +1865,15 @@
                         </aside>
                     )}
 
-                    <div className="fixed bottom-10 left-1/2 -translate-x-1/2 w-full max-w-lg z-50 px-4">
-                        <div className="glass-membrane rounded-[2rem] p-8 transition-all duration-700 hover:shadow-2xl">
+                    <div className="fixed bottom-10 z-50 px-4" style={{
+                        left: canvasBounds.left + canvasBounds.w / 2,
+                        transform: 'translateX(-50%)',
+                        width: '100%',
+                        maxWidth: isMobile ? '100%' : Math.min(512, canvasBounds.w - 40),
+                        transition: 'left 0.4s ease-out, max-width 0.4s ease-out'
+                    }}>
+                        <div className="glass-membrane rounded-[2rem] p-5 md:p-8 transition-all duration-700 hover:shadow-2xl"
+                            style={isMobile ? { maxHeight: `calc(100dvh - ${activeStrata.length > 0 ? 190 : 110}px)`, overflowY: 'auto' } : undefined}>
                             <div className="relative">
                                 <textarea 
                                     value={documentText} 
@@ -1635,7 +1888,7 @@
                                         <button 
                                             onClick={handleTryAgain} 
                                             disabled={isSynthesizing}
-                                            className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-30 transition-all text-[9px] mono font-medium tracking-wide border border-amber-500/30">
+                                            className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-stone-500/10 hover:bg-stone-500/15 disabled:opacity-30 transition-all text-[9px] mono font-medium tracking-wide border border-stone-300/40">
                                             <LucideIcon name="refresh-ccw" size={12} /> Prøv igen
                                         </button>
                                     )}
@@ -1643,16 +1896,21 @@
                                         onClick={handleSubmit} 
                                         disabled={isSynthesizing || !documentText.trim()} 
                                         className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/5 hover:bg-black/10 disabled:opacity-30 transition-all text-[9px] mono font-medium tracking-wide border border-white/20">
-                                        <LucideIcon name="send" size={12} /> {isSynthesizing ? 'Analyserer...' : 'Genealogisér (⌘↵)'}
+                                        <LucideIcon name="send" size={12} /> {isSynthesizing ? 'Analyserer...' : 'go ↵'}
                                     </button>
                                 </div>
                             </div>
                             
                             {syntheticResponse && (
                                 <div className="border-t border-white/20 mt-6 pt-6 animate-in fade-in slide-in-from-bottom-2 duration-1000">
-                                    <div className="text-[21px] serif italic text-gray-900 leading-snug tracking-tight text-center px-2">
-                                        {renderResponseWithVisuals(syntheticResponse)}
+                                    <div className="text-[18px] md:text-[21px] serif italic text-gray-900 leading-snug tracking-tight text-center px-2">
+                                        {renderResponseAttributed(syntheticResponse, responseComposition)}
                                     </div>
+                                    {responseComposition?.sentence_attributions?.length > 0 && (
+                                        <div className="mt-3 text-center mono text-[8px] text-stone-400 tracking-wider">
+                                            [år] arkivfakta · (år) tilnærmelse · [syntese] uden kilde
+                                        </div>
+                                    )}
                                     <div className="mt-6 flex justify-between items-center text-[9px] mono text-stone-500">
                                         <div className="flex items-center gap-3">
                                             <span>v.10.16</span>
@@ -1662,24 +1920,78 @@
                                                 </span>
                                             )}
                                         </div>
-                                        <button onClick={resetAll} className="hover:text-black transition-all flex items-center gap-1.5 bg-black/5 px-2 py-1 rounded-full">
-                                            <LucideIcon name="refresh-cw" size={12} /> NY SAMTALE
-                                        </button>
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                onClick={() => isVoicePlaying ? stopVoice() : playVoice(syntheticResponse)}
+                                                disabled={isVoiceLoading}
+                                                className={`flex items-center gap-1.5 px-2 py-1 rounded-full transition-all text-[9px] mono font-medium tracking-wide border ${
+                                                    isVoicePlaying
+                                                        ? 'bg-sky-500/10 border-sky-400/40 text-sky-700 hover:bg-sky-500/20'
+                                                        : isVoiceLoading
+                                                        ? 'bg-black/5 border-white/20 text-stone-400'
+                                                        : 'bg-black/5 border-white/20 hover:bg-black/10 hover:text-black'
+                                                }`}>
+                                                <LucideIcon name={isVoicePlaying ? 'square' : isVoiceLoading ? 'loader' : 'volume-2'} size={12} />
+                                                {isVoicePlaying ? 'Stop' : isVoiceLoading ? 'Indlæser...' : 'Hør stemmen'}
+                                            </button>
+                                            <button onClick={resetAll} className="hover:text-black transition-all flex items-center gap-1.5 bg-black/5 px-2 py-1 rounded-full border border-white/20">
+                                                <LucideIcon name="refresh-cw" size={12} /> NY SAMTALE
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             )}
                         </div>
                     </div>
 
-                    <footer className="h-8 bg-transparent flex items-center justify-between px-8 text-[8px] mono text-stone-400 fixed bottom-0 w-full z-40">
-                        <div className="flex gap-8">
-                            <span className="text-stone-300">KADK // GENEALOGI</span>
-                            {logs.slice(-1).map((log, i) => ( 
-                                <span key={i} className="text-stone-400">[{log.time}] {log.msg}</span> 
-                            ))}
+                    {showAboutModal && (
+                        <div className="fixed inset-0 z-[200] flex items-center justify-center" onClick={() => setShowAboutModal(false)}>
+                            <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" />
+                            <div
+                                className="relative bg-white rounded-2xl max-w-[560px] w-full mx-6 max-h-[80vh] overflow-y-auto shadow-2xl"
+                                onClick={(e) => e.stopPropagation()}>
+                                <div className="p-8">
+                                    <div className="flex items-center justify-between mb-6">
+                                        <h2 className="serif italic text-[14px] text-stone-700">Fisker, arkivet og maskinen</h2>
+                                        <button
+                                            onClick={() => setShowAboutModal(false)}
+                                            className="text-stone-400 hover:text-stone-700 transition-colors text-[18px] leading-none p-1">
+                                            ×
+                                        </button>
+                                    </div>
+
+                                    <div className="space-y-5 serif text-[13px] leading-relaxed text-stone-700">
+                                        <p>
+                                            Hvad sker der, når en sprogmodel trænes på Kay Fiskers egne tekster og stilles til regnskab for modernismens ambitioner og blinde punkter? Gennem et eksperiment med syntetisk vidensproduktion undersøger dette essay, hvordan en digital rekonstruktion af Fiskers stemme ikke blot aktiverer arkivets viden, men også afslører dets tavsheder, skævheder og magtstrukturer.
+                                        </p>
+
+                                        <div style={{ height: '0.5px' }} className="bg-stone-200" />
+
+                                        <div className="space-y-3">
+                                            <div>
+                                                <span className="mono text-[9px] font-bold uppercase tracking-widest text-stone-400 block mb-1">Teknisk grundlag</span>
+                                                <p>
+                                                    Mistral 7B finjusteret med LoRA på Kay Fiskers egne tekster, suppleret med en RAG-arkitektur der giver realtidsadgang til arkivkilder via Pinecone vector database.
+                                                </p>
+                                                <a href="https://bygningskunstogkultur.dk/nr-11-2026/fisker-arkivet-og-maskinen"
+                                                    target="_blank" rel="noopener noreferrer"
+                                                    className="mono text-[10px] text-stone-700 hover:text-stone-900 mt-2 inline-block transition-colors">
+                                                    Læs den uddybende artikel →
+                                                </a>
+                                            </div>
+
+                                            <div>
+                                                <span className="mono text-[9px] font-bold uppercase tracking-widest text-stone-400 block mb-1">Projekt af</span>
+                                                <p>Andreas Vold, arkitekt, Det Kongelige Akademi.</p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <span className="opacity-30">TIDSLINJE+TEMATIK</span>
-                    </footer>
+                    )}
+
+                    {/* Footer fjernet - titel og state er nu fixed elementer */}
                 </div>
             );
         };
