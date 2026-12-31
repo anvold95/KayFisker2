@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Den digitale samtale: Kay Fisker som forskningsmetode</title>
+<meta name="description" content="En digital udstilling af Andreas Vold. Stil spørgsmål til en sprogmodel, der er finjusteret på Kay Fiskers tekster.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#000;color:#f2f2f2;font:15px/1.5 Inter,system-ui,sans-serif}
+.w{max-width:934px;min-height:100vh;margin:auto;padding:36px 24px;display:flex;flex-direction:column}
+header,footer{display:flex;flex-wrap:wrap;gap:4px 32px;justify-content:space-between;font-size:13px;color:#9a9a9a}
+header b{font-weight:500;color:#f2f2f2}
+h1{font-size:19px;font-weight:400;line-height:1.25;margin:72px 0 44px;max-width:44em}
+p{color:#c4c4c4;max-width:34em;margin:0 0 16px}
+ul{list-style:none;margin:56px 0 72px;padding:0;border-top:1px solid #333}
+li{border-bottom:1px solid #333}
+li a{display:flex;flex-wrap:wrap;gap:2px 24px;justify-content:space-between;align-items:baseline;padding:18px 0;color:#f2f2f2;text-decoration:none;font-size:19px}
+li span{font-size:13px;color:#9a9a9a}
+li a:hover{color:#fff;text-decoration:underline;text-underline-offset:5px}
+:focus-visible{outline:2px solid #f2f2f2;outline-offset:4px}
+footer{margin-top:auto}
+footer a{color:inherit}
+</style>
+</head>
+<body>
+<div class="w">
+<header><b>Den digitale samtale</b><span>Kay Fisker som forskningsmetode</span><span>København, 2026</span></header>
+<main>
+<h1>Hvad sker der, når en sprogmodel trænes på Kay Fiskers tekster og stilles til regnskab for modernismens ambitioner og blinde punkter?</h1>
+<p>En digital udstilling i to dele: en samtale med et arkitekturarkiv og et essay om, hvad maskinen kan og ikke kan vide.</p>
+<p>Svarene er syntetiske. De er ikke Kay Fiskers egne ord.</p>
+<ul>
+<li><a href="https://anvold-kayfisker2-pre-launch.hf.space">Åbn samtalen →<span id="status" aria-live="polite">Interaktivt værktøj</span></a></li>
+<li><a href="https://huggingface.co/anvold/fisker-lora-clean">Sprogmodellen →<span>Mistral 7B, finjusteret med LoRA</span></a></li>
+<li><a href="https://bygningskunstogkultur.dk/nr-11-2026/fisker-arkivet-og-maskinen">Fisker, arkivet og maskinen →<span>Essay, Magasin for Bygningskunst og Kultur, nr. 11, 2026</span></a></li>
+</ul>
+</main>
+<footer><span>© <a href="https://andreasvold.no/">Andreas Vold</a>, 2026</span><span>Projektet er støttet af Statens Kunstfond</span></footer>
+</div>
+<script>
+// Viser, om samtalen er åben lige nu.
+fetch('https://huggingface.co/api/spaces/anvold/KayFisker2-pre-launch/runtime', { cache: 'no-store' })
+  .then(r => r.json())
+  .then(({ stage = '' }) => {
+    document.getElementById('status').textContent =
+      stage === 'RUNNING' ? 'Åben nu' :
+      stage === 'SLEEPING' ? 'Sover. Vågner på nogle minutter, når du åbner den' :
+      /BUILDING|STARTING/.test(stage) ? 'Starter' : 'Lukket lige nu';
+  })
+  .catch(() => {});
+</script>
+</body>
+</html>
