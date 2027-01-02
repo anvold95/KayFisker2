@@ -1573,7 +1573,7 @@
                                                         attr.confidence === 'medium' ? 'bg-sky-100 text-sky-700' :
                                                         'bg-stone-100 text-stone-600'
                                                     }`}>
-                                                        {attr.epistemic_level}
+                                                        {{ 'ARKIVFAKTA': 'Ligner kilden', 'ARKIV-NÆR': 'Ligner delvist', 'PRAKSISBASERT': 'Ligner lidt' }[attr.epistemic_level] || attr.epistemic_level}
                                                     </span>
                                                 )}
                                             </div>
@@ -1931,7 +1931,7 @@
                                     </div>
                                     {responseComposition?.sentence_attributions?.length > 0 && (
                                         <div className="mt-3 text-center mono text-[8px] text-stone-400 tracking-wider">
-                                            [år] arkivfakta · (år) tilnærmelse · [syntese] uden kilde
+                                            [år] ligner en kilde · (år) ligner delvist · [syntese] ingen tydelig kilde
                                         </div>
                                     )}
                                     {activeStrata.length > 0 && (() => {

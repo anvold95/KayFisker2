@@ -293,6 +293,48 @@ def generate(prompt, **kw):
 async def health():
     return {"model": pipe is not None, "archive": pinecone_index is not None}
 
+# --- NØKKELPUNKTER UTEN EKSTERN TJENESTE ---
+# Plukker ut de setningene i kildene som best svarer på spørsmålet.
+# Alt er ordrette setninger fra arkivet, ingenting er omskrevet.
+KEY_POINTS = 5
+
+def usable_sentence(sent: str) -> bool:
+    words = sent.split()
+    if not 8 <= len(words) <= 45 or not re.match(r"[A-ZÆØÅ\"»]", sent):
+        return False
+    clean = [w for w in words if re.fullmatch(r"[\"»(]?[A-Za-zÆØÅæøåéü-]{2,}[.,;:!?)\"«]*|[iåIÅ]|\d{4}[.,;:]?", w)]
+    return len(clean) / len(words) >= 0.85
+
+def local_key_points(question: str, matches: list, n: int = KEY_POINTS) -> str:
+    if not reranker:
+        return ""
+    found, seen = [], set()
+    for m in matches:
+        md = m["metadata"]
+        text = re.sub(r"^\s*\[Fra [^\]]*\]:?\s*", "", md.get("text") or "")
+        for sent in re.split(r"(?<=[.!?])\s+(?=[A-ZÆØÅ\"»])", text):
+            sent = sent.strip()
+            key = re.sub(r"\W+", "", sent.lower())[:60]
+            if key not in seen and usable_sentence(sent):
+                seen.add(key)
+                found.append((sent, md))
+    if not found:
+        return ""
+    scores = reranker.predict([(question, sent) for sent, _ in found])
+    ranked = sorted(zip(scores, found), key=lambda x: x[0], reverse=True)
+    lines, per_title = [], Counter()
+    for _, (sent, md) in ranked:
+        title = re.sub(r"\s*\(Variant\)$", "", str(md.get("title") or "Arkiv"))
+        if per_title[title] >= 2:  # ingen enkelt tekst får dominere
+            continue
+        per_title[title] += 1
+        own = md.get("author", "Kay Fisker") == "Kay Fisker" and md.get("__ns") != "secondary"
+        year = str(md.get("year", "?")).split(".")[0]
+        lines.append(f"- {'Du skrev' if own else 'Andre skrev om dig'} ({title}, {year}): {sent}")
+        if len(lines) == n:
+            break
+    return "\n".join(lines)
+
 # --- KILDEVISNING ---
 # Kildetekstene er opphavsrettslig vernet. Bare korte sitater forlater serveren.
 QUOTE_WORDS = 40
@@ -343,6 +385,9 @@ def fix_common_ocr_errors(txt: str) -> str:
     txt = re.sub(r'\b(19\d{6})\b', lambda m: f"{m.group(0)[:4]}-{m.group(0)[4:]}", txt)
     txt = re.sub(r'\b(20\d{4})\b', lambda m: f"{m.group(0)[:4]}-{m.group(0)[4:]}", txt)
     txt = re.sub(r'Opf[øo]relsesa+r\s*:', 'Opførelsesår:', txt, flags=re.IGNORECASE)
+    # Skannefeil med mellomrom inni ord: "a f" -> "af", "M aterialet" -> "Materialet"
+    txt = re.sub(r'\b([Aa]) f\b', r'\1f', txt)
+    txt = re.sub(r'(?<![.\w])([B-HJ-NP-Z]) ([a-zæøå]{4,})', r'\1\2', txt)
     txt = re.sub(r'\s+,', ',', txt)
     txt = re.sub(r'\s+\.', '.', txt)
     
@@ -473,13 +518,13 @@ def extract_most_relevant_excerpt(source_text: str, response_text: str, min_word
     best_score = float(similarities[best_idx])
     
     if best_score > 0.65:
-        explanation = "Høy semantisk overlapp"
+        explanation = "Stor lighed med svaret"
     elif best_score > 0.50:
-        explanation = "Moderat overlapp"
+        explanation = "Nogen lighed med svaret"
     elif best_score > 0.35:
-        explanation = "Kontekstuell bakgrunn"
+        explanation = "Baggrund for svaret"
     else:
-        explanation = "Minimal overlapp"
+        explanation = "Kun lille lighed med svaret"
     
     return {
         "excerpt": windows[best_idx]["text"],
@@ -1283,7 +1328,9 @@ Svar på dansk. List 3-5 punkter. Fokusér på:
             print(f"   ⚠️ Gemini fejlede: {e}")
     
     # Generer svar
-    hint_section = f"\n### NØGLEPUNKTER ###\n{gemini_summary}\n### SLUT ###\n" if gemini_summary else ""
+    if not gemini_summary:
+        gemini_summary = await run_in_threadpool(local_key_points, user_prompt, matches)
+    hint_section = f"\n### NØGLEPUNKTER (byg svaret på disse) ###\n{gemini_summary}\n### SLUT ###\n" if gemini_summary else ""
     
     # Legg til tidsstempel for å unngå KV-cache
     import random
@@ -1301,7 +1348,7 @@ KILDEPRIORITET:
 1. PRIMÆRE KILDER (dine egne skrifter før 1965) - brug disse FØRST
 2. Sekundære kilder (skrevet OM dig efter 1965) - kun for kontekst
 
-Svar på dansk i 3-5 sætninger. Vær konkret og vurderende. Varier din formulering.
+Svar direkte på spørgsmålet på dansk i 3-5 hele sætninger. Vær konkret og vurderende. Varier din formulering.
 
 Spørgsmål: {user_prompt}
 
@@ -1311,10 +1358,10 @@ Kay Fisker:"""
         generate,
         lora_prompt,
         max_new_tokens=400,
-        temperature=0.40,
+        temperature=0.30,
         top_p=0.88,
         top_k=45,
-        repetition_penalty=1.22,
+        repetition_penalty=1.05,
         do_sample=True
     )
     
@@ -1595,7 +1642,9 @@ Svar på dansk. List 3-5 punkter."""
         except Exception as e:
             print(f"   ⚠️ Gemini fejlede: {e}")
     
-    hint_section = f"\n### NØGLEPUNKTER ###\n{gemini_summary}\n### SLUT ###\n" if gemini_summary else ""
+    if not gemini_summary:
+        gemini_summary = await run_in_threadpool(local_key_points, user_prompt, matches)
+    hint_section = f"\n### NØGLEPUNKTER (byg svaret på disse) ###\n{gemini_summary}\n### SLUT ###\n" if gemini_summary else ""
     history_section = ""
     if history and len(history) >= 2:
         recent_history = history[-4:] if len(history) >= 4 else history
@@ -1641,7 +1690,7 @@ FORBUDT:
 - Blande dansk og norsk
 - Tale om dig selv i 3. person
 
-Svar på dansk i 3-5 sætninger. Vær konkret og vurderende.
+Svar direkte på spørgsmålet på dansk i 3-5 hele sætninger. Vær konkret og vurderende.
 
 Spørgsmål: {user_prompt}
 
@@ -1651,10 +1700,10 @@ Kay Fisker:"""
         generate,
         lora_prompt,
         max_new_tokens=400,
-        temperature=0.40,
+        temperature=0.30,
         top_p=0.88,
         top_k=45,
-        repetition_penalty=1.22,
+        repetition_penalty=1.05,
         do_sample=True
     )
     
