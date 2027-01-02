@@ -335,6 +335,60 @@ def local_key_points(question: str, matches: list, n: int = KEY_POINTS) -> str:
             break
     return "\n".join(lines)
 
+def cut_at_sentence(text: str, limit: int = 600) -> str:
+    """Korter ned uten å kutte midt i en setning, så modellen ikke kopierer halve setninger."""
+    if len(text) <= limit:
+        return text
+    part = text[:limit]
+    end = max(part.rfind(". "), part.rfind("! "), part.rfind("? "))
+    return part[:end + 1] if end > limit // 3 else part.rsplit(" ", 1)[0]
+
+def finish_answer(text: str) -> str:
+    """Fjerner en uferdig siste setning."""
+    text = text.strip()
+    if not text or text[-1] in ".!?”\"»":
+        return text
+    end = max(text.rfind("."), text.rfind("!"), text.rfind("?"))
+    return text[:end + 1] if end > 40 else text + "."
+
+# Forsøk i rekkefølge: (start på svaret, ordstraff, tilfeldighet)
+ATTEMPTS = [("", 1.10, 0.30), (" Jeg mener, at", 1.10, 0.45), (" I min tid", 1.12, 0.55)]
+MAX_COPIED_WORDS = 11
+MIN_ANSWER_WORDS = 18
+
+def _words(text: str) -> list:
+    text = (text or "").lower().replace("aa", "å")
+    return re.findall(r"[a-zæøåéü0-9]+", text)
+
+def longest_copy(answer: str, sources: list) -> int:
+    """Lengste ordrekke i svaret som står ordrett i en kilde."""
+    w = _words(answer)
+    texts = [" " + " ".join(_words(t)) + " " for t in sources]
+    best = 0
+    for i in range(len(w)):
+        while i + best < len(w) and any(" " + " ".join(w[i:i + best + 1]) + " " in t for t in texts):
+            best += 1
+    return best
+
+def clean_answer(text: str) -> str:
+    text = text.split("Kay Fisker:")[-1].strip()
+    text = re.sub(r"^(System:|Spørgsmål:|###|HUSK:|KRITISK|FAKTA).*", "", text, flags=re.MULTILINE).strip()
+    return finish_answer(re.sub(r"\n+", " ", text).strip())
+
+def answer_as_fisker(prompt: str, sources: list) -> str:
+    """Kontrollerer svaret, og prøver igjen hvis det er avskrift eller for kort."""
+    tried = []
+    for start, penalty, temp in ATTEMPTS:
+        out = generate(prompt + start, max_new_tokens=300, temperature=temp, top_p=0.88,
+                       top_k=45, repetition_penalty=penalty, do_sample=True)
+        answer = clean_answer(out[0]["generated_text"])
+        copied, short = longest_copy(answer, sources), len(answer.split()) < MIN_ANSWER_WORDS
+        print(f"   ✍️ Forsøk {len(tried) + 1}: {len(answer.split())} ord, lengste avskrift {copied} ord")
+        if copied <= MAX_COPIED_WORDS and not short:
+            return answer
+        tried.append((short, copied, answer))
+    return min(tried, key=lambda x: (x[0], x[1]))[2]
+
 # --- KILDEVISNING ---
 # Kildetekstene er opphavsrettslig vernet. Bare korte sitater forlater serveren.
 QUOTE_WORDS = 40
@@ -1286,7 +1340,7 @@ async def research_mode_endpoint(req: Request):
     # Bygg kilde-kontekst (samme som vanlig)
     source_lines = []
     for i, m in enumerate(matches, 1):
-        text = m["metadata"].get("text", "")[:600]
+        text = cut_at_sentence(m["metadata"].get("text", ""))
         year = m["metadata"].get("year", "?")
         title = m["metadata"].get("title", "Arkiv")
         author = m["metadata"].get("author", "Kay Fisker")
@@ -1348,26 +1402,15 @@ KILDEPRIORITET:
 1. PRIMÆRE KILDER (dine egne skrifter før 1965) - brug disse FØRST
 2. Sekundære kilder (skrevet OM dig efter 1965) - kun for kontekst
 
-Svar direkte på spørgsmålet på dansk i 3-5 hele sætninger. Vær konkret og vurderende. Varier din formulering.
+Svar direkte på spørgsmålet på dansk i 3-5 hele sætninger og med dine egne ord. Skriv ikke kilderne af. Vær konkret og vurderende. Varier din formulering.
 
 Spørgsmål: {user_prompt}
 
 Kay Fisker:"""
     
-    result = await run_in_threadpool(
-        generate,
-        lora_prompt,
-        max_new_tokens=400,
-        temperature=0.30,
-        top_p=0.88,
-        top_k=45,
-        repetition_penalty=1.05,
-        do_sample=True
+    generated_text = await run_in_threadpool(
+        answer_as_fisker, lora_prompt, [m["metadata"].get("text", "") for m in matches]
     )
-    
-    generated_text = result[0]["generated_text"].split("Kay Fisker:")[-1].strip()
-    generated_text = re.sub(r"^(System:|Spørgsmål:|###|HUSK:|KRITISK|FAKTA).*", "", generated_text, flags=re.MULTILINE).strip()
-    generated_text = re.sub(r"\n+", " ", generated_text).strip()
     
     # Bygg FULLSTENDIG strata med ALL metadata
     full_sources = []
@@ -1605,7 +1648,7 @@ async def api_chat(req: Request):
     # Bygg kilde-kontekst
     source_lines = []
     for i, m in enumerate(matches, 1):
-        text = m["metadata"].get("text", "")[:600]
+        text = cut_at_sentence(m["metadata"].get("text", ""))
         year = m["metadata"].get("year", "?")
         title = m["metadata"].get("title", "Arkiv")
         author = m["metadata"].get("author", "Kay Fisker")
@@ -1690,26 +1733,15 @@ FORBUDT:
 - Blande dansk og norsk
 - Tale om dig selv i 3. person
 
-Svar direkte på spørgsmålet på dansk i 3-5 hele sætninger. Vær konkret og vurderende.
+Svar direkte på spørgsmålet på dansk i 3-5 hele sætninger og med dine egne ord. Skriv ikke kilderne af. Vær konkret og vurderende.
 
 Spørgsmål: {user_prompt}
 
 Kay Fisker:"""
     
-    result = await run_in_threadpool(
-        generate,
-        lora_prompt,
-        max_new_tokens=400,
-        temperature=0.30,
-        top_p=0.88,
-        top_k=45,
-        repetition_penalty=1.05,
-        do_sample=True
+    generated_text = await run_in_threadpool(
+        answer_as_fisker, lora_prompt, [m["metadata"].get("text", "") for m in matches]
     )
-    
-    generated_text = result[0]["generated_text"].split("Kay Fisker:")[-1].strip()
-    generated_text = re.sub(r"^(System:|Spørgsmål:|###|HUSK:|KRITISK|FAKTA).*", "", generated_text, flags=re.MULTILINE).strip()
-    generated_text = re.sub(r"\n+", " ", generated_text).strip()
     
     # Bygg strata
     strata = []
